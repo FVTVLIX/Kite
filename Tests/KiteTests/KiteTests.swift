@@ -415,4 +415,109 @@ final class KiteTests: XCTestCase {
         )
         XCTAssertEqual(shortcut?.kind, .runShortcut(name: "Morning Briefing", input: nil))
     }
+
+    @MainActor
+    func testLocalMemoryAndWorkflowPersistenceAndTriggerMatching() {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kite-memory-test-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let store = MemoryAndWorkflowStore(storageURL: tempURL)
+        // Starter workflows are seeded automatically
+        XCTAssertTrue(store.workflows.contains(where: { $0.trigger == "polish" }))
+
+        // Add, deduplicate, and forget local memories
+        store.addMemory(content: "My standup is at 9:30 AM", category: "fact")
+        store.addMemory(content: "my standup is at 9:30 am", category: "fact")
+        XCTAssertEqual(store.memories.count, 1)
+
+        store.addMemory(content: "Prefer concise bullet points", category: "preference")
+        XCTAssertEqual(store.memories.count, 2)
+
+        // Reload from disk to verify persistence
+        let reloaded = MemoryAndWorkflowStore(storageURL: tempURL)
+        XCTAssertEqual(reloaded.memories.count, 2)
+
+        let promptSection = MemoryAndWorkflowStore.formatMemoryPromptSection(memories: reloaded.memories)
+        XCTAssertTrue(promptSection.contains("[Saved User Memory"))
+        XCTAssertTrue(promptSection.contains("Prefer concise bullet points"))
+
+        let removed = reloaded.forgetMemories(matching: "standup")
+        XCTAssertEqual(removed, 1)
+        XCTAssertEqual(reloaded.memories.count, 1)
+
+        // Custom workflow upsert + trigger matching (exact, /slash, extra context, {input})
+        reloaded.upsertWorkflow(
+            name: "Quick Email",
+            trigger: "/email",
+            instructions: "Draft a brief email about {input}",
+            preferredMode: .auto
+        )
+        let match1 = MemoryAndWorkflowStore.matchWorkflow(for: "/email project launch", in: reloaded.workflows)
+        XCTAssertEqual(match1?.workflow.name, "Quick Email")
+        XCTAssertEqual(match1?.expandedGoal, "Draft a brief email about project launch")
+
+        let match2 = MemoryAndWorkflowStore.matchWorkflow(for: "polish", in: reloaded.workflows)
+        XCTAssertEqual(match2?.workflow.trigger, "polish")
+
+        let match3 = MemoryAndWorkflowStore.matchWorkflow(for: "save note: include dates", in: reloaded.workflows)
+        XCTAssertEqual(match3?.workflow.trigger, "save note")
+        XCTAssertTrue(match3?.expandedGoal.contains("include dates") == true)
+    }
+
+    func testMemoryAndWorkflowAgentToolParsingAndPromptInjection() {
+        let saveMem = GeminiComputerUseAgent.parseFunctionCall(
+            name: "save_memory",
+            args: [
+                "content": .string("My timezone is Central Time"),
+                "category": .string("fact"),
+                "intent": .string("Save timezone")
+            ]
+        )
+        XCTAssertEqual(saveMem?.kind, .saveMemory(content: "My timezone is Central Time", category: "fact"))
+
+        let forgetMem = GeminiComputerUseAgent.parseFunctionCall(
+            name: "forget_memory",
+            args: ["query": .string("timezone"), "intent": .string("Forget timezone")]
+        )
+        XCTAssertEqual(forgetMem?.kind, .forgetMemory(query: "timezone"))
+
+        let saveWf = GeminiComputerUseAgent.parseFunctionCall(
+            name: "save_workflow",
+            args: [
+                "name": .string("Morning Prep"),
+                "trigger": .string("morning"),
+                "instructions": .string("Open Mail and Calendar"),
+                "mode": .string("automate"),
+                "intent": .string("Save Morning Prep workflow")
+            ]
+        )
+        XCTAssertEqual(
+            saveWf?.kind,
+            .saveWorkflow(name: "Morning Prep", trigger: "morning", instructions: "Open Mail and Calendar", mode: .computerUse)
+        )
+
+        let snap = ScreenContextSnapshot(
+            jpegData: Data([0x01]),
+            displayBounds: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            scaleFactor: 2.0,
+            activeAppName: "Safari",
+            activeAppBundleID: "com.apple.Safari",
+            activeWindowTitle: "Docs",
+            focusedElementSummary: "",
+            redactedWindowCount: 0
+        )
+        let body = GeminiComputerUseAgent.buildGenerateContentBody(
+            goal: "Summarize this",
+            mode: .auto,
+            snapshot: snap,
+            history: [],
+            apiMode: .structuredTools,
+            memoryContext: "[Saved User Memory]\n- [preference] Prefer 3 bullets"
+        )
+        let contents = body["contents"] as? [[String: Any]]
+        let parts = contents?.first?["parts"] as? [[String: Any]]
+        let userText = parts?.first?["text"] as? String ?? ""
+        XCTAssertTrue(userText.contains("Prefer 3 bullets"))
+    }
 }

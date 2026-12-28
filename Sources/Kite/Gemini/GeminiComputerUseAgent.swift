@@ -48,7 +48,8 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
         mode: KiteMode,
         snapshot: ScreenContextSnapshot,
         history: [String],
-        settings: AppSettings
+        settings: AppSettings,
+        memoryContext: String = ""
     ) async throws -> GeminiTurnOutput {
         let credentials = try await authManager.credentials(for: settings)
         let url = try authManager.generateContentURL(model: settings.actionModel, credentials: credentials)
@@ -59,7 +60,8 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             mode: mode,
             snapshot: snapshot,
             history: history,
-            apiMode: settings.computerUseAPIMode
+            apiMode: settings.computerUseAPIMode,
+            memoryContext: memoryContext
         )
 
         var request = URLRequest(url: url)
@@ -89,6 +91,7 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
         snapshot: ScreenContextSnapshot,
         history: [String],
         settings: AppSettings,
+        memoryContext: String = "",
         onTextUpdate: @escaping @Sendable (String) -> Void
     ) async throws -> GeminiTurnOutput {
         let credentials = try await authManager.credentials(for: settings)
@@ -100,7 +103,8 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             mode: mode,
             snapshot: snapshot,
             history: history,
-            apiMode: settings.computerUseAPIMode
+            apiMode: settings.computerUseAPIMode,
+            memoryContext: memoryContext
         )
 
         var request = URLRequest(url: url)
@@ -201,7 +205,8 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
         mode: KiteMode,
         snapshot: ScreenContextSnapshot,
         history: [String],
-        apiMode: ComputerUseAPIMode
+        apiMode: ComputerUseAPIMode,
+        memoryContext: String = ""
     ) -> [String: Any] {
         let historyBlock = history.isEmpty
             ? "No actions executed yet."
@@ -216,6 +221,7 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             Decide intelligently whether the user wants you to **ACT** or **ANSWER**:
             1. **DO IT (Action requests)** — If the user asks you to open an app, open a website, create a Note/Reminder/Calendar event, draft an email, reveal a file in Finder, run an Apple Shortcut, write/rewrite/insert text into their active app, copy text, click a button, scroll, or complete a workflow:
                - Prefer instant native macOS tools whenever applicable: `open_app`, `open_url`, `create_note`, `create_reminder`, `create_calendar_event`, `draft_email`, `reveal_in_finder`, `run_shortcut`, `insert_text`, `copy_to_clipboard`.
+               - If the user asks you to remember/forget a preference or fact ("remember that…", "forget my…"), call `save_memory` or `forget_memory`. If they ask to save a reusable workflow/automation, call `save_workflow`.
                - When clicking a visible button, tab, link, checkbox, or field listed in `[Interactive UI Elements in Active Window]`, prefer `click_element(element_id)` for exact pixel accuracy (or `click_at(x, y)` if not listed).
                - Prefer 1–2 high-confidence actions per turn so you can see the updated screen, then call `finish_task` with a brief summary when done.
             2. **EXPLAIN / ANSWER (Questions)** — If the user asks a question ("what is this?", "explain this", "summarize", "spot the error"):
@@ -247,14 +253,29 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             """
         }
 
-        let userText = """
-        User Goal: \(goal)
+        let memorySection = memoryContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        let userText: String
+        if memorySection.isEmpty {
+            userText = """
+            User Goal: \(goal)
 
-        \(snapshot.metadataPromptBlock)
+            \(snapshot.metadataPromptBlock)
 
-        Recent Action History:
-        \(historyBlock)
-        """
+            Recent Action History:
+            \(historyBlock)
+            """
+        } else {
+            userText = """
+            User Goal: \(goal)
+
+            \(memorySection)
+
+            \(snapshot.metadataPromptBlock)
+
+            Recent Action History:
+            \(historyBlock)
+            """
+        }
 
         let tools: [[String: Any]]
         if mode == .computerUse && apiMode == .nativeComputerUse {
@@ -265,13 +286,13 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                     ]
                 ],
                 [
-                    "functionDeclarations": annotationAndFinishDeclarations()
+                    "functionDeclarations": annotationAndFinishDeclarations() + memoryAndWorkflowDeclarations()
                 ]
             ]
         } else {
             let declarations = mode == .guide
-                ? singleFocusGuideDeclarations()
-                : nativeMacActionDeclarations() + desktopActionDeclarations() + singleFocusGuideDeclarations()
+                ? singleFocusGuideDeclarations() + memoryAndWorkflowDeclarations()
+                : nativeMacActionDeclarations() + memoryAndWorkflowDeclarations() + desktopActionDeclarations() + singleFocusGuideDeclarations()
             tools = [
                 ["functionDeclarations": declarations]
             ]
@@ -478,6 +499,32 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             let input = args["input"]?.stringValue
             return DesktopAction(kind: .runShortcut(name: name, input: input), intent: args["intent"]?.stringValue ?? "Running shortcut \(name)…")
 
+        case "save_memory":
+            guard let content = args["content"]?.stringValue, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let category = args["category"]?.stringValue ?? "preference"
+            return DesktopAction(kind: .saveMemory(content: content, category: category), intent: args["intent"]?.stringValue ?? "Remembering preference…")
+
+        case "forget_memory":
+            guard let query = args["query"]?.stringValue, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return DesktopAction(kind: .forgetMemory(query: query), intent: args["intent"]?.stringValue ?? "Forgetting memory…")
+
+        case "save_workflow":
+            guard let name = args["name"]?.stringValue, !name.isEmpty,
+                  let trigger = args["trigger"]?.stringValue, !trigger.isEmpty,
+                  let instructions = args["instructions"]?.stringValue, !instructions.isEmpty else { return nil }
+            let rawMode = args["mode"]?.stringValue?.lowercased() ?? "auto"
+            let resolvedMode: KiteMode = {
+                switch rawMode {
+                case "guide", "ask": return .guide
+                case "automate", "computer_use", "computeruse": return .computerUse
+                default: return .auto
+                }
+            }()
+            return DesktopAction(
+                kind: .saveWorkflow(name: name, trigger: trigger, instructions: instructions, mode: resolvedMode),
+                intent: args["intent"]?.stringValue ?? "Saving workflow '\(name)'…"
+            )
+
         case "wait", "wait_5_seconds":
             let seconds = args["seconds"]?.doubleValue ?? 1.5
             return DesktopAction(kind: .wait(seconds: min(max(seconds, 0.2), 10)), intent: intent)
@@ -666,6 +713,51 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                         "intent": ["type": "STRING"]
                     ],
                     "required": ["name", "intent"]
+                ]
+            ]
+        ]
+    }
+
+    private static func memoryAndWorkflowDeclarations() -> [[String: Any]] {
+        [
+            [
+                "name": "save_memory",
+                "description": "Save a persistent local fact or user preference privately on this Mac when the user says 'remember that…' or states a reusable preference.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "content": ["type": "STRING", "description": "Concise fact or preference to remember"],
+                        "category": ["type": "STRING", "description": "Optional category: preference, fact, contact, or context"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["content", "intent"]
+                ]
+            ],
+            [
+                "name": "forget_memory",
+                "description": "Delete matching saved local memories when the user asks you to forget something.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "query": ["type": "STRING", "description": "Keyword or phrase describing what to forget"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["query", "intent"]
+                ]
+            ],
+            [
+                "name": "save_workflow",
+                "description": "Save a custom reusable Kite workflow triggered by a short phrase or /command.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "name": ["type": "STRING", "description": "Human-friendly workflow name"],
+                        "trigger": ["type": "STRING", "description": "Short trigger phrase like 'morning' or 'standup'"],
+                        "instructions": ["type": "STRING", "description": "Detailed instructions Kite should follow when this workflow is triggered"],
+                        "mode": ["type": "STRING", "description": "Optional: 'auto' (default), 'guide', or 'automate'"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["name", "trigger", "instructions", "intent"]
                 ]
             ]
         ]

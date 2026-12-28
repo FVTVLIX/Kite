@@ -14,11 +14,19 @@ final class KiteFloatingPanel: NSPanel {
     }
 }
 
-/// Controls the two floating Kite windows:
-/// 1) Full-screen transparent overlay (`KiteOverlayView`) for the cursor-attached Gemini Star, auto-hiding speech bubble, single focus highlight & region lasso
-/// 2) Top-Notch docked floating glassmorphic Command Capsule (`KiteHUDView`) that drops down cleanly from the notch and auto-hides when idle
+/// Controls the three floating Kite windows for buttery-smooth 120Hz performance:
+/// 1) Tiny dedicated `starWindow` (`48×48` at rest, `372×260` when bubble is visible) that moves
+///    via hardware-accelerated `setFrameOrigin` with ZERO SwiftUI redraws and ZERO browser lag!
+/// 2) On-demand full-screen `overlayWindow` (`annotations`, `edgeAura`, `regionSelect`) that stays
+///    completely ordered OUT (0% WindowServer cost) whenever no highlight/lasso/aura is active!
+/// 3) Top-Notch docked floating Command Capsule (`hudPanel`) that drops down smoothly and auto-hides.
 @MainActor
 public final class OverlayWindowController {
+    private var starWindow: NSWindow?
+    private let starLayout = StarWindowLayout()
+    private var currentStarExpanded: Bool = false
+    private var lastStarCenter: NSPoint = NSEvent.mouseLocation
+
     private var overlayWindow: NSWindow?
     private var hudPanel: KiteFloatingPanel?
     private let coordinator: KiteCoordinator
@@ -27,6 +35,7 @@ public final class OverlayWindowController {
     public init(coordinator: KiteCoordinator, onOpenSettings: @escaping () -> Void) {
         self.coordinator = coordinator
         self.onOpenSettings = onOpenSettings
+
         coordinator.hudScreenRectProvider = { [weak self] in
             guard let panel = self?.hudPanel, panel.isVisible else { return nil }
             var frame = panel.frame
@@ -38,6 +47,10 @@ public final class OverlayWindowController {
             }
             return frame
         }
+
+        coordinator.onStarScreenPointChanged = { [weak self] center in
+            self?.moveStarWindow(toStarCenter: center)
+        }
     }
 
     /// Kept for API compatibility; corner launcher button is removed so only the cursor Star & Top Notch HUD appear.
@@ -46,38 +59,62 @@ public final class OverlayWindowController {
     }
 
     public func setStarVisible(_ visible: Bool) {
-        if visible {
+        if visible && !coordinator.isSelectingRegion {
+            ensureStarWindow()
+            syncStarWindowSizeAndPosition(starCenter: coordinator.currentStarScreenPoint())
+            starWindow?.orderFrontRegardless()
+        } else {
+            starWindow?.orderOut(nil)
+        }
+    }
+
+    public func syncDynamicWindows() {
+        // 1. Sync compact vs expanded starWindow (only resizes when bubble visibility changes)
+        if coordinator.isStarVisible && !coordinator.isSelectingRegion {
+            ensureStarWindow()
+            syncStarWindowSizeAndPosition(starCenter: lastStarCenter)
+            if starWindow?.isVisible != true {
+                starWindow?.orderFrontRegardless()
+            }
+        } else {
+            starWindow?.orderOut(nil)
+        }
+
+        // 2. Keep full-screen overlayWindow ordered OUT whenever idle so browsers never pay full-screen compositing!
+        let needsFullOverlay = !coordinator.annotations.isEmpty
+            || coordinator.isSelectingRegion
+            || coordinator.shouldShowEdgeAura
+
+        if needsFullOverlay {
             let screen = targetScreen()
             ensureOverlayWindow(on: screen)
-            overlayWindow?.setFrame(screen.frame, display: true)
+            if overlayWindow?.frame != screen.frame {
+                overlayWindow?.setFrame(screen.frame, display: false)
+            }
             overlayWindow?.ignoresMouseEvents = !coordinator.isSelectingRegion
-            overlayWindow?.orderFrontRegardless()
-        } else if !coordinator.isSummoned {
+            if overlayWindow?.isVisible != true {
+                overlayWindow?.orderFrontRegardless()
+            }
+        } else {
+            overlayWindow?.ignoresMouseEvents = true
             overlayWindow?.orderOut(nil)
         }
     }
 
     public func show() {
         let screen = targetScreen()
-        ensureOverlayWindow(on: screen)
         ensureHUDPanel(on: screen)
-
-        overlayWindow?.setFrame(screen.frame, display: true)
-        overlayWindow?.ignoresMouseEvents = !coordinator.isSelectingRegion
-        overlayWindow?.orderFrontRegardless()
+        syncDynamicWindows()
 
         positionNotchHUD(on: screen, animated: true)
         NSApp.activate(ignoringOtherApps: true)
         hudPanel?.makeKeyAndOrderFront(nil)
     }
 
-    /// Hides only the Top Notch HUD bar, keeping the cursor Gemini Star overlay visible whenever `isStarVisible` is true!
+    /// Hides only the Top Notch HUD bar, keeping the tiny cursor Kite Star visible whenever `isStarVisible` is true!
     public func hide() {
-        overlayWindow?.ignoresMouseEvents = true
         hudPanel?.orderOut(nil)
-        if !coordinator.isStarVisible {
-            overlayWindow?.orderOut(nil)
-        }
+        syncDynamicWindows()
     }
 
     public func setRegionSelectActive(_ active: Bool) {
@@ -87,6 +124,7 @@ public final class OverlayWindowController {
         overlayWindow?.ignoresMouseEvents = !active
 
         if active {
+            starWindow?.orderOut(nil)
             hudPanel?.orderOut(nil)
             overlayWindow?.level = .screenSaver
             NSApp.activate(ignoringOtherApps: true)
@@ -94,19 +132,95 @@ public final class OverlayWindowController {
             NSCursor.crosshair.push()
         } else {
             NSCursor.pop()
+            syncDynamicWindows()
             if coordinator.isSummoned {
-                overlayWindow?.orderFrontRegardless()
                 positionNotchHUD(on: screen, animated: false)
                 hudPanel?.makeKeyAndOrderFront(nil)
             }
         }
     }
 
-    private func targetScreen() -> NSScreen {
-        let mouse = NSEvent.mouseLocation
-        return NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
+    // MARK: - Zero-Redraw Hardware Star Positioning
+
+    private func moveStarWindow(toStarCenter center: NSPoint) {
+        lastStarCenter = center
+        guard coordinator.isStarVisible, !coordinator.isSelectingRegion else { return }
+        ensureStarWindow()
+        syncStarWindowSizeAndPosition(starCenter: center)
+    }
+
+    private func syncStarWindowSizeAndPosition(starCenter center: NSPoint) {
+        guard let win = starWindow else { return }
+        let expanded = coordinator.shouldShowCursorBubble
+        let screen = screenContaining(center)
+
+        if expanded {
+            let size = KiteCursorStarView.expandedSize
+            let inset = KiteCursorStarView.starCenterInset
+            let flipLeft = center.x > (screen.frame.maxX - 355)
+
+            if starLayout.placeBubbleOnLeft != flipLeft {
+                starLayout.placeBubbleOnLeft = flipLeft
+            }
+
+            let starLocalX = flipLeft ? (size.width - inset) : inset
+            let starLocalY = size.height - inset // top-anchored inside AppKit bottom-left coordinates
+
+            var originX = round(center.x - starLocalX)
+            var originY = round(center.y - starLocalY)
+
+            // Keep expanded bubble readable inside screen bounds
+            originX = min(max(originX, screen.frame.minX + 8), screen.frame.maxX - size.width - 8)
+            originY = min(max(originY, screen.frame.minY + 12), screen.frame.maxY - size.height - 8)
+
+            if !currentStarExpanded || win.frame.size != size {
+                currentStarExpanded = true
+                win.setFrame(NSRect(origin: NSPoint(x: originX, y: originY), size: size), display: true)
+            } else {
+                win.setFrameOrigin(NSPoint(x: originX, y: originY))
+            }
+        } else {
+            let size = KiteCursorStarView.compactSize
+            let inset = KiteCursorStarView.starCenterInset
+            let origin = NSPoint(x: round(center.x - inset), y: round(center.y - inset))
+
+            if currentStarExpanded || win.frame.size != size {
+                currentStarExpanded = false
+                win.setFrame(NSRect(origin: origin, size: size), display: true)
+            } else {
+                // Pure GPU WindowServer origin move — zero SwiftUI diffing, zero redraws!
+                win.setFrameOrigin(origin)
+            }
+        }
+    }
+
+    private func screenContaining(_ point: NSPoint) -> NSScreen {
+        NSScreen.screens.first(where: { NSMouseInRect(point, $0.frame, false) })
             ?? NSScreen.main
             ?? NSScreen.screens[0]
+    }
+
+    private func targetScreen() -> NSScreen {
+        screenContaining(NSEvent.mouseLocation)
+    }
+
+    private func ensureStarWindow() {
+        guard starWindow == nil else { return }
+        let initialSize = KiteCursorStarView.compactSize
+        let win = NSWindow(
+            contentRect: NSRect(origin: .zero, size: initialSize),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.backgroundColor = .clear
+        win.isOpaque = false
+        win.hasShadow = false
+        win.ignoresMouseEvents = true
+        win.level = .screenSaver
+        win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        win.contentView = NSHostingView(rootView: KiteCursorStarView(coordinator: coordinator, layout: starLayout))
+        self.starWindow = win
     }
 
     private func ensureOverlayWindow(on screen: NSScreen) {

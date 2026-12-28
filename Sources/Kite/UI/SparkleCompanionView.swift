@@ -265,96 +265,77 @@ public struct AnimatedGeminiSparkle: View {
     }
 }
 
-// MARK: - Full-Screen Transparent Click-Through Kite Overlay
+// MARK: - Lightweight Layout State for Dedicated Zero-Redraw Cursor Star Window
 
-public struct KiteOverlayView: View {
+@MainActor
+public final class StarWindowLayout: ObservableObject {
+    @Published public var placeBubbleOnLeft: Bool = false
+
+    public init() {}
+}
+
+/// Dedicated compact view hosted inside `OverlayWindowController.starWindow`.
+/// Because the window itself moves via hardware-accelerated `NSWindow.setFrameOrigin`,
+/// normal mouse motion triggers ZERO SwiftUI redraws and ZERO full-screen WindowServer compositing!
+public struct KiteCursorStarView: View {
     @ObservedObject public var coordinator: KiteCoordinator
+    @ObservedObject public var layout: StarWindowLayout
 
-    public init(coordinator: KiteCoordinator) {
+    public static let compactSize = CGSize(width: 48, height: 48)
+    public static let expandedSize = CGSize(width: 372, height: 260)
+    public static let starCenterInset: CGFloat = 24
+
+    public init(coordinator: KiteCoordinator, layout: StarWindowLayout) {
         self.coordinator = coordinator
+        self.layout = layout
     }
 
     public var body: some View {
-        GeometryReader { geo in
-            let size = geo.size
-            let companionPt = CoordinateMapper.toOverlayPoint(coordinator.companionPosition, canvasSize: size)
+        let showBubble = coordinator.shouldShowCursorBubble
+        let bubbleWidth: CGFloat = hasSubstantialBubbleResponse ? 296 : 210
 
-            ZStack(alignment: .topLeading) {
-                // 1. Subtle Google 4-color screen-edge glow while actively listening, thinking, or acting
-                if coordinator.isSummoned && shouldShowEdgeAura {
-                    RoundedRectangle(cornerRadius: 14)
-                        .strokeBorder(
-                            GoogleGeminiPalette.strokeGradient.opacity(0.55),
-                            lineWidth: 2.5
-                        )
-                        .blur(radius: 3)
-                        .ignoresSafeArea()
-                        .transition(.opacity)
-                }
-
-                // 2. Single Focused Highlight Box (or active click ripple) — no star trail & no cursor circle
-                ForEach(coordinator.annotations) { annotation in
-                    AnnotationOverlayItem(annotation: annotation, canvasSize: size)
-                }
-
-                // 3. The Official Google Gemini Star (always visible around the cursor!) + Auto-Hiding Streaming Bubble
-                if coordinator.isStarVisible && !coordinator.isSelectingRegion {
-                    let showBubble = shouldShowCursorBubble
-                    let placeBubbleOnLeft = companionPt.x > size.width - 335
-                    let bubbleWidth: CGFloat = hasSubstantialBubbleResponse ? 296 : 210
-
-                    HStack(alignment: .top, spacing: 8) {
-                        if showBubble && placeBubbleOnLeft {
-                            cursorSpeechBubble(width: bubbleWidth, pointsRight: true)
-                                .transition(.asymmetric(
-                                    insertion: .scale(scale: 0.88, anchor: .topTrailing).combined(with: .opacity),
-                                    removal: .opacity
-                                ))
-                        }
-
-                        AnimatedGeminiSparkle(
-                            state: coordinator.state,
-                            audioLevel: effectiveAudioLevel,
-                            size: 24
-                        )
-                        .frame(width: 28, height: 28)
-
-                        if showBubble && !placeBubbleOnLeft {
-                            cursorSpeechBubble(width: bubbleWidth, pointsRight: false)
-                                .transition(.asymmetric(
-                                    insertion: .scale(scale: 0.88, anchor: .topLeading).combined(with: .opacity),
-                                    removal: .opacity
-                                ))
-                        }
+        Group {
+            if showBubble {
+                HStack(alignment: .top, spacing: 8) {
+                    if layout.placeBubbleOnLeft {
+                        Spacer(minLength: 0)
+                        cursorSpeechBubble(width: bubbleWidth, pointsRight: true)
+                            .transition(.asymmetric(
+                                insertion: .scale(scale: 0.88, anchor: .topTrailing).combined(with: .opacity),
+                                removal: .opacity
+                            ))
                     }
-                    .position(
-                        x: companionAnchorX(
-                            companionX: companionPt.x,
-                            canvasWidth: size.width,
-                            showBubble: showBubble,
-                            placeBubbleOnLeft: placeBubbleOnLeft,
-                            bubbleWidth: bubbleWidth
-                        ),
-                        y: min(max(companionPt.y, 34), size.height - 96)
-                    )
-                    .transition(.scale(scale: 0.25).combined(with: .opacity))
-                }
 
-                // 6. Region Select Overlay (Drag Box to Ask)
-                if coordinator.isSelectingRegion {
-                    RegionSelectOverlayView(
-                        canvasSize: size,
-                        onComplete: { rect in coordinator.completeRegionSelect(rect) },
-                        onCancel: { coordinator.cancelRegionSelect() }
+                    AnimatedGeminiSparkle(
+                        state: coordinator.state,
+                        audioLevel: effectiveAudioLevel,
+                        size: 24
                     )
+                    .frame(width: 28, height: 28)
+
+                    if !layout.placeBubbleOnLeft {
+                        cursorSpeechBubble(width: bubbleWidth, pointsRight: false)
+                            .transition(.asymmetric(
+                                insertion: .scale(scale: 0.88, anchor: .topLeading).combined(with: .opacity),
+                                removal: .opacity
+                            ))
+                        Spacer(minLength: 0)
+                    }
                 }
+                .padding(.top, Self.starCenterInset - 14)
+                .padding(.horizontal, Self.starCenterInset - 14)
+                .frame(width: Self.expandedSize.width, height: Self.expandedSize.height, alignment: .top)
+            } else {
+                AnimatedGeminiSparkle(
+                    state: coordinator.state,
+                    audioLevel: effectiveAudioLevel,
+                    size: 24
+                )
+                .frame(width: Self.compactSize.width, height: Self.compactSize.height)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(.spring(response: 0.26, dampingFraction: 0.84), value: coordinator.isStarVisible)
-            .animation(.spring(response: 0.24, dampingFraction: 0.85), value: coordinator.cursorBubbleText)
         }
-        .ignoresSafeArea()
-        .allowsHitTesting(coordinator.isSelectingRegion)
+        .animation(.spring(response: 0.22, dampingFraction: 0.85), value: showBubble)
+        .animation(.spring(response: 0.22, dampingFraction: 0.85), value: coordinator.cursorBubbleText)
     }
 
     private var effectiveAudioLevel: Double {
@@ -367,35 +348,6 @@ public struct KiteOverlayView: View {
 
     private var hasSubstantialBubbleResponse: Bool {
         !coordinator.cursorBubbleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var shouldShowCursorBubble: Bool {
-        guard coordinator.settings.showCursorSpeechBubble else { return false }
-        if hasSubstantialBubbleResponse { return true }
-        if coordinator.isDictating { return true }
-        switch coordinator.state {
-        case .thinking, .acting, .confirming, .listening, .guiding:
-            return true
-        default:
-            return false
-        }
-    }
-
-    private func companionAnchorX(
-        companionX: CGFloat,
-        canvasWidth: CGFloat,
-        showBubble: Bool,
-        placeBubbleOnLeft: Bool,
-        bubbleWidth: CGFloat
-    ) -> CGFloat {
-        guard showBubble else {
-            return min(max(companionX, 24), canvasWidth - 24)
-        }
-        let totalHalf = (28 + 8 + bubbleWidth) / 2
-        let idealCenter = placeBubbleOnLeft
-            ? companionX - (bubbleWidth + 8) / 2
-            : companionX + (bubbleWidth + 8) / 2
-        return min(max(idealCenter, totalHalf + 14), canvasWidth - totalHalf - 14)
     }
 
     @ViewBuilder
@@ -437,15 +389,52 @@ public struct KiteOverlayView: View {
             showWaveform: coordinator.isSpeakingReply || coordinator.outputAudioLevel > 0.08 || coordinator.isDictating || isListening
         )
     }
+}
 
-    private var shouldShowEdgeAura: Bool {
-        if coordinator.isDictating { return true }
-        switch coordinator.state {
-        case .listening, .thinking, .acting:
-            return true
-        default:
-            return false
+// MARK: - On-Demand Full-Screen Overlay (Highlights, Edge Aura & Region Lasso Only)
+
+public struct KiteOverlayView: View {
+    @ObservedObject public var coordinator: KiteCoordinator
+
+    public init(coordinator: KiteCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    public var body: some View {
+        GeometryReader { geo in
+            let size = geo.size
+
+            ZStack(alignment: .topLeading) {
+                // 1. Subtle Google 4-color screen-edge glow while actively listening, thinking, or acting
+                if coordinator.shouldShowEdgeAura {
+                    RoundedRectangle(cornerRadius: 14)
+                        .strokeBorder(
+                            GoogleGeminiPalette.strokeGradient.opacity(0.55),
+                            lineWidth: 2.5
+                        )
+                        .blur(radius: 3)
+                        .ignoresSafeArea()
+                        .transition(.opacity)
+                }
+
+                // 2. Single Focused Highlight Box (or active click ripple)
+                ForEach(coordinator.annotations) { annotation in
+                    AnnotationOverlayItem(annotation: annotation, canvasSize: size)
+                }
+
+                // 3. Region Select Overlay (Drag Box to Ask)
+                if coordinator.isSelectingRegion {
+                    RegionSelectOverlayView(
+                        canvasSize: size,
+                        onComplete: { rect in coordinator.completeRegionSelect(rect) },
+                        onCancel: { coordinator.cancelRegionSelect() }
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .ignoresSafeArea()
+        .allowsHitTesting(coordinator.isSelectingRegion)
     }
 }
 

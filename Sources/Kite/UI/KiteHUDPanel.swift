@@ -111,6 +111,21 @@ public struct KiteHUDView: View {
                         }
                     }
                     Divider()
+                    if !coordinator.memoryStore.workflows.isEmpty {
+                        Menu {
+                            ForEach(coordinator.memoryStore.workflows) { wf in
+                                Button {
+                                    coordinator.noteHUDInteraction()
+                                    coordinator.runWorkflow(wf)
+                                } label: {
+                                    Label("\(wf.name) (/\(wf.trigger))", systemImage: "bolt.fill")
+                                }
+                            }
+                        } label: {
+                            Label("Run Workflow", systemImage: "bolt")
+                        }
+                        Divider()
+                    }
                     Button {
                         coordinator.beginRegionSelect()
                     } label: {
@@ -192,7 +207,7 @@ public struct KiteHUDView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !coordinator.isSummoned)) { timeline in
                     let angle = (timeline.date.timeIntervalSinceReferenceDate * 18.0).truncatingRemainder(dividingBy: 360)
                     let flow = GoogleGeminiPalette.angularGradient(angleDegrees: angle)
                     ZStack {

@@ -57,10 +57,13 @@ public final class KiteCoordinator: ObservableObject {
         didSet { persistSettings() }
     }
 
-    @Published public var companionPosition: NormalizedPoint = NormalizedPoint(x: 860, y: 90)
-    @Published public var pinnedCursorPoint: NormalizedPoint?
+    // Non-published cursor coordinates so moving the mouse NEVER triggers SwiftUI objectWillChange storms!
+    public var companionPosition: NormalizedPoint = NormalizedPoint(x: 860, y: 90)
+    public var pinnedCursorPoint: NormalizedPoint?
     @Published public var trail: [TrailSample] = []
-    @Published public var annotations: [OverlayAnnotation] = []
+    @Published public var annotations: [OverlayAnnotation] = [] {
+        didSet { syncAnnotationCleanupTimer() }
+    }
     @Published public var inputAudioLevel: Double = 0
     @Published public var outputAudioLevel: Double = 0
     @Published public var isLiveSessionActive: Bool = false
@@ -86,9 +89,36 @@ public final class KiteCoordinator: ObservableObject {
     /// preserves `pinnedCursorPoint` on the underlying app element the user was pointing at!
     public var hudScreenRectProvider: (() -> CGRect?)?
 
+    /// Hardware-accelerated zero-redraw callback that moves `OverlayWindowController.starWindow` directly.
+    public var onStarScreenPointChanged: ((NSPoint) -> Void)?
+
+    public var shouldShowCursorBubble: Bool {
+        guard settings.showCursorSpeechBubble else { return false }
+        if !cursorBubbleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if isDictating { return true }
+        switch state {
+        case .thinking, .acting, .confirming, .listening, .guiding:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public var shouldShowEdgeAura: Bool {
+        guard isSummoned else { return false }
+        if isDictating { return true }
+        switch state {
+        case .listening, .thinking, .acting:
+            return true
+        default:
+            return false
+        }
+    }
+
     // MARK: - Services
 
     public let authManager = GoogleAuthManager()
+    public let memoryStore = MemoryAndWorkflowStore()
     public let screenService = ScreenContextService()
     public let inputExecutor = DesktopInputExecutor()
     public let audioEngine = LiveAudioEngine()
@@ -103,8 +133,8 @@ public final class KiteCoordinator: ObservableObject {
     private var isHUDHovered: Bool = false
     private var confirmationContinuation: CheckedContinuation<Bool, Never>?
     private var trailCleanupTimer: Timer?
-    private var cursorFollowTimer: Timer?
-    private var mouseShakeMonitor: Any?
+    private var globalMouseMonitor: Any?
+    private var localMouseMonitor: Any?
     private var shakeDetector = CursorShakeDetector()
     private var isAutopilotGliding: Bool = false
     private var workspaceObserver: NSObjectProtocol?
@@ -133,9 +163,8 @@ public final class KiteCoordinator: ObservableObject {
         configureDictationCallbacks()
         configureLiveCallbacks()
         observeActiveExternalApp()
-        installMouseShakeMonitor()
+        installEventDrivenMouseMonitors()
         refreshPermissions()
-        startHousekeepingTimer()
 
         if let initialCursor = currentCursorNormalizedPoint() {
             pinnedCursorPoint = initialCursor
@@ -144,7 +173,6 @@ public final class KiteCoordinator: ObservableObject {
                 y: min(max(initialCursor.y - 15, 28), 972)
             )
         }
-        startCursorFollowTimer()
     }
 
     // MARK: - Summon / Dismiss (Top Notch HUD + Always-On Cursor Star)
@@ -160,9 +188,7 @@ public final class KiteCoordinator: ObservableObject {
     public func toggleStarVisibility() {
         isStarVisible.toggle()
         if isStarVisible {
-            startCursorFollowTimer()
-        } else {
-            stopCursorFollowTimer()
+            onStarScreenPointChanged?(currentStarScreenPoint())
         }
     }
 
@@ -173,15 +199,14 @@ public final class KiteCoordinator: ObservableObject {
         isSummoned = true
         state = .summoned
 
-        // Ensure the Gemini Star is positioned right beside the user's cursor
+        // Ensure the Kite Star is positioned right beside the user's cursor immediately
         let landingPoint = currentCursorNormalizedPoint() ?? NormalizedPoint(x: 520, y: 340)
         pinnedCursorPoint = landingPoint
-        let target = NormalizedPoint(
+        companionPosition = NormalizedPoint(
             x: min(max(landingPoint.x + 19, 28), 972),
             y: min(max(landingPoint.y - 15, 28), 972)
         )
-        companionPosition = target
-        startCursorFollowTimer()
+        onStarScreenPointChanged?(currentStarScreenPoint())
         scheduleHUDAutoHide()
     }
 
@@ -506,6 +531,22 @@ public final class KiteCoordinator: ObservableObject {
         let trimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         promptText = ""
+
+        // Check custom saved workflows first (exact trigger, /trigger, or "trigger: extra")
+        if let match = MemoryAndWorkflowStore.matchWorkflow(for: trimmed, in: memoryStore.workflows) {
+            appendLog(.user, "\(trimmed) [Workflow: \(match.workflow.name)]")
+            if isLiveSessionActive {
+                stopLiveSession()
+            }
+            let effective = match.workflow.preferredMode
+            if effective == .guide {
+                runGuideTask(goal: match.expandedGoal)
+            } else {
+                runComputerUseTask(goal: match.expandedGoal, effectiveMode: effective == .computerUse ? .computerUse : .auto)
+            }
+            return
+        }
+
         appendLog(.user, trimmed)
 
         // Only route text into Live WebSocket when actually in Live Voice mode!
@@ -539,6 +580,57 @@ public final class KiteCoordinator: ObservableObject {
             runComputerUseTask(goal: trimmed, effectiveMode: .auto)
         case .computerUse:
             runComputerUseTask(goal: trimmed, effectiveMode: .computerUse)
+        }
+    }
+
+    public func runWorkflow(_ workflow: KiteWorkflow, extraInput: String = "") {
+        if !isSummoned {
+            summon()
+        }
+        if isLiveSessionActive {
+            stopLiveSession()
+        }
+        let expanded: String
+        let trimmedExtra = extraInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if workflow.instructions.contains("{input}") {
+            expanded = workflow.instructions.replacingOccurrences(of: "{input}", with: trimmedExtra)
+        } else if trimmedExtra.isEmpty {
+            expanded = workflow.instructions
+        } else {
+            expanded = "\(workflow.instructions)\nAdditional user context: \(trimmedExtra)"
+        }
+        appendLog(.user, "Workflow: \(workflow.name)")
+        if workflow.preferredMode == .guide {
+            runGuideTask(goal: expanded)
+        } else {
+            runComputerUseTask(goal: expanded, effectiveMode: workflow.preferredMode == .computerUse ? .computerUse : .auto)
+        }
+    }
+
+    private func activeMemoryContext() -> String {
+        guard settings.enableLocalMemory else { return "" }
+        return MemoryAndWorkflowStore.formatMemoryPromptSection(memories: memoryStore.memories)
+    }
+
+    private func executeLocalMemoryOrWorkflowAction(_ action: DesktopAction) -> String? {
+        switch action.kind {
+        case .saveMemory(let content, let category):
+            if let item = memoryStore.addMemory(content: content, category: category) {
+                return "Remembered: \(item.content)"
+            }
+            return "Nothing to remember."
+        case .forgetMemory(let query):
+            let removed = memoryStore.forgetMemories(matching: query)
+            return removed > 0
+                ? "Forgot \(removed) matching \(removed == 1 ? "memory" : "memories")."
+                : "No saved memories matched \"\(query)\"."
+        case .saveWorkflow(let name, let trigger, let instructions, let mode):
+            if let wf = memoryStore.upsertWorkflow(name: name, trigger: trigger, instructions: instructions, preferredMode: mode) {
+                return "Saved workflow \"\(wf.name)\" (trigger: /\(wf.trigger))."
+            }
+            return "Could not save workflow."
+        default:
+            return nil
         }
     }
 
@@ -676,6 +768,7 @@ public final class KiteCoordinator: ObservableObject {
                     snapshot: snapshot,
                     history: self.guideHistory,
                     settings: self.settings,
+                    memoryContext: self.activeMemoryContext(),
                     onTextUpdate: { [weak self] partial in
                         Task { @MainActor [weak self] in
                             self?.cursorBubbleText = partial
@@ -692,7 +785,10 @@ public final class KiteCoordinator: ObservableObject {
 
                 var summaryText = output.text
                 for action in output.actions {
-                    if case .finish(let summary) = action.kind, summaryText.isEmpty {
+                    if let localResult = self.executeLocalMemoryOrWorkflowAction(action) {
+                        self.appendLog(.action, localResult)
+                        if summaryText.isEmpty { summaryText = localResult }
+                    } else if case .finish(let summary) = action.kind, summaryText.isEmpty {
                         summaryText = summary
                     }
                 }
@@ -785,6 +881,7 @@ public final class KiteCoordinator: ObservableObject {
                         snapshot: snapshot,
                         history: history,
                         settings: self.settings,
+                        memoryContext: self.activeMemoryContext(),
                         onTextUpdate: { [weak self] partial in
                             Task { @MainActor [weak self] in
                                 self?.cursorBubbleText = partial
@@ -837,6 +934,24 @@ public final class KiteCoordinator: ObservableObject {
                         }
 
                         if self.isAnnotationOnly(action) {
+                            continue
+                        }
+
+                        // Instant local memory / workflow tools (pure local JSON persistence, no desktop automation needed)
+                        if let localResult = self.executeLocalMemoryOrWorkflowAction(action) {
+                            self.appendLog(.action, localResult)
+                            didExecuteDesktopAction = true
+                            history.append("Executed: \(localResult)")
+                            if turn.actions.count == 1 {
+                                let msg = !turn.text.isEmpty ? turn.text : localResult
+                                self.lastAssistantMessage = msg
+                                self.cursorBubbleText = msg
+                                self.appendLog(.gemini, msg)
+                                self.state = .summoned
+                                self.scheduleBubbleAutoHide(for: msg, isQuickActionCompletion: true)
+                                self.scheduleHUDAutoHide()
+                                return
+                            }
                             continue
                         }
 
@@ -1050,77 +1165,82 @@ public final class KiteCoordinator: ObservableObject {
             let rawT = Double(i) / Double(steps)
             // Smooth spring-like ease-out cubic
             let eased = 1.0 - pow(1.0 - rawT, 3.0)
-            // Subtle arc so the Sparkle glides organically instead of rigidly
+            // Subtle arc so the Star glides organically instead of rigidly
             let arcOffset = sin(rawT * .pi) * -18.0
             let pt = NormalizedPoint(
                 x: start.x + (target.x - start.x) * eased,
                 y: start.y + (target.y - start.y) * eased + arcOffset
             )
             companionPosition = pt
+            if let screenPt = screenPoint(for: pt) {
+                onStarScreenPointChanged?(screenPt)
+            }
             try? await Task.sleep(nanoseconds: stepNanos)
         }
         companionPosition = target
-    }
-
-    // MARK: - Cursor Follow & Magic Pointer Shake Summon
-
-    private func startCursorFollowTimer() {
-        stopCursorFollowTimer()
-        cursorFollowTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                guard self.isStarVisible,
-                      self.settings.followCursorWhenActive,
-                      !self.isAutopilotGliding,
-                      !self.isSelectingRegion else {
-                    return
-                }
-                // Keep Star perched by the target while actively automating clicks
-                if case .acting = self.state { return }
-
-                guard let cursor = self.currentCursorNormalizedPoint() else { return }
-
-                // Update `pinnedCursorPoint` whenever the user moves their mouse OUTSIDE our HUD pill,
-                // so moving down into the text field or clicking Dictate keeps Gemini locked on what they pointed at!
-                let mouseAppKit = NSEvent.mouseLocation
-                let isOverHUD = self.hudScreenRectProvider?()?.contains(mouseAppKit) ?? false
-                if !isOverHUD {
-                    self.pinnedCursorPoint = cursor
-                }
-
-                let targetX = min(max(cursor.x + 19, 28), 972)
-                let targetY = min(max(cursor.y - 15, 28), 972)
-                let dx = targetX - self.companionPosition.x
-                let dy = targetY - self.companionPosition.y
-                let dist = hypot(dx, dy)
-                guard dist > 0.6 else { return }
-
-                let factor = 0.22
-                let next = NormalizedPoint(
-                    x: self.companionPosition.x + dx * factor,
-                    y: self.companionPosition.y + dy * factor
-                )
-                self.companionPosition = next
-            }
+        if let screenPt = screenPoint(for: target) {
+            onStarScreenPointChanged?(screenPt)
         }
     }
 
-    private func stopCursorFollowTimer() {
-        cursorFollowTimer?.invalidate()
-        cursorFollowTimer = nil
+    // MARK: - Zero-Lag Event-Driven Cursor Tracking & Shake Summon
+
+    public func currentStarScreenPoint() -> NSPoint {
+        let loc = NSEvent.mouseLocation
+        return NSPoint(x: loc.x + 22, y: loc.y + 14)
     }
 
-    private func installMouseShakeMonitor() {
-        mouseShakeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.settings.enableCursorShakeSummon, !self.isSummoned else { return }
-                let loc = NSEvent.mouseLocation
-                let now = ProcessInfo.processInfo.systemUptime
-                if self.shakeDetector.record(x: Double(loc.x), timestamp: now) {
-                    self.summon()
-                }
+    private func installEventDrivenMouseMonitors() {
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleRawMouseMoved()
             }
         }
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.handleRawMouseMoved()
+            }
+            return event
+        }
+    }
+
+    /// Runs synchronously on the main thread directly from macOS mouse hardware events:
+    /// - Zero `Task` heap allocation
+    /// - Zero `@Published` mutations / SwiftUI redraws
+    /// - Zero background timer coalescing / App Nap lag over browsers
+    private func handleRawMouseMoved() {
+        let loc = NSEvent.mouseLocation
+
+        if settings.enableCursorShakeSummon && !isSummoned {
+            let now = ProcessInfo.processInfo.systemUptime
+            if shakeDetector.record(x: Double(loc.x), timestamp: now) {
+                summon()
+            }
+        }
+
+        guard isStarVisible,
+              settings.followCursorWhenActive,
+              !isAutopilotGliding,
+              !isSelectingRegion else {
+            return
+        }
+
+        // Keep Star perched by the target while actively automating clicks
+        if case .acting = state { return }
+
+        // Update `pinnedCursorPoint` (plain non-@Published) whenever outside the Top-Notch HUD
+        let isOverHUD = hudScreenRectProvider?()?.contains(loc) ?? false
+        if !isOverHUD, let cursor = normalizedPoint(for: loc) {
+            pinnedCursorPoint = cursor
+            companionPosition = NormalizedPoint(
+                x: min(max(cursor.x + 19, 28), 972),
+                y: min(max(cursor.y - 15, 28), 972)
+            )
+        }
+
+        // Move tiny floating starWindow instantaneously via GPU WindowServer setFrameOrigin
+        onStarScreenPointChanged?(NSPoint(x: loc.x + 22, y: loc.y + 14))
     }
 
     public func spawnClickRipple(at point: NormalizedPoint) {
@@ -1198,14 +1318,28 @@ public final class KiteCoordinator: ObservableObject {
     }
 
     private func currentCursorNormalizedPoint() -> NormalizedPoint? {
-        guard let screen = NSScreen.main else { return nil }
-        let loc = NSEvent.mouseLocation
+        normalizedPoint(for: NSEvent.mouseLocation)
+    }
+
+    private func normalizedPoint(for loc: NSPoint) -> NormalizedPoint? {
+        let screen = NSScreen.screens.first(where: { NSMouseInRect(loc, $0.frame, false) }) ?? NSScreen.main
+        guard let screen else { return nil }
         let frame = screen.frame
         guard frame.width > 0, frame.height > 0 else { return nil }
         let nx = Double((loc.x - frame.origin.x) / frame.width) * 1000.0
         // Flip Y from AppKit bottom-left to top-left normalized
         let ny = Double(1.0 - ((loc.y - frame.origin.y) / frame.height)) * 1000.0
         return NormalizedPoint(x: nx, y: ny)
+    }
+
+    private func screenPoint(for norm: NormalizedPoint) -> NSPoint? {
+        let loc = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { NSMouseInRect(loc, $0.frame, false) }) ?? NSScreen.main
+        guard let screen else { return nil }
+        let frame = screen.frame
+        let x = frame.origin.x + CGFloat(norm.x / 1000.0) * frame.width
+        let y = frame.origin.y + CGFloat(1.0 - norm.y / 1000.0) * frame.height
+        return NSPoint(x: x, y: y)
     }
 
     private func observeActiveExternalApp() {
@@ -1235,15 +1369,20 @@ public final class KiteCoordinator: ObservableObject {
         app.activate(options: [])
     }
 
-    private func startHousekeepingTimer() {
-        trailCleanupTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
+    /// Runs a lightweight cleanup timer ONLY while temporary annotations (e.g. click ripples) exist.
+    /// When empty, invalidates completely for 0% idle CPU.
+    private func syncAnnotationCleanupTimer() {
+        let hasExpiring = annotations.contains { $0.duration != nil }
+        if !hasExpiring {
+            trailCleanupTimer?.invalidate()
+            trailCleanupTimer = nil
+            return
+        }
+        guard trailCleanupTimer == nil else { return }
+        trailCleanupTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
                 guard let self else { return }
-                // Only mutate @Published properties when items actually expire — avoids continuous SwiftUI redraws!
                 let now = Date()
-                if self.trail.contains(where: { now.timeIntervalSince($0.createdAt) > 0.45 }) {
-                    self.trail.removeAll { now.timeIntervalSince($0.createdAt) > 0.45 }
-                }
                 if self.annotations.contains(where: { ann in
                     guard let dur = ann.duration else { return false }
                     return now.timeIntervalSince(ann.createdAt) > dur
@@ -1252,6 +1391,10 @@ public final class KiteCoordinator: ObservableObject {
                         guard let dur = ann.duration else { return false }
                         return now.timeIntervalSince(ann.createdAt) > dur
                     }
+                }
+                if !self.annotations.contains(where: { $0.duration != nil }) {
+                    self.trailCleanupTimer?.invalidate()
+                    self.trailCleanupTimer = nil
                 }
             }
         }

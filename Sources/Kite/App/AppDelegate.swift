@@ -6,6 +6,7 @@ import Combine
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     public let coordinator = KiteCoordinator()
     private var statusItem: NSStatusItem?
+    private var workflowsSubmenu: NSMenu?
     private var overlayController: OverlayWindowController?
     private var settingsWindow: NSWindow?
     private let hotkeyManager = GlobalHotkeyManager()
@@ -94,6 +95,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Dictate Question (⌥D)", action: #selector(toggleDictation), keyEquivalent: "")
         menu.addItem(withTitle: "Select Screen Region to Ask (⌥S)", action: #selector(selectRegion), keyEquivalent: "")
         menu.addItem(withTitle: "Toggle Gemini Live Voice", action: #selector(toggleLiveVoice), keyEquivalent: "")
+
+        let workflowsItem = NSMenuItem(title: "Run Workflow", action: nil, keyEquivalent: "")
+        let wfMenu = NSMenu(title: "Run Workflow")
+        workflowsItem.submenu = wfMenu
+        menu.addItem(workflowsItem)
+        self.workflowsSubmenu = wfMenu
+        rebuildWorkflowsMenu()
+
         menu.addItem(withTitle: "Demo Kite Glide Animation", action: #selector(demoAnimation), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Clear On-Screen Annotations", action: #selector(clearAnnotations), keyEquivalent: "")
@@ -172,6 +181,55 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.overlayController?.setLauncherVisible(visible)
             }
             .store(in: &cancellables)
+
+        // Sync tiny starWindow vs expanded bubble & on-demand full-screen overlay ONLY when relevant state changes
+        Publishers.MergeMany(
+            coordinator.$state.map { _ in () }.eraseToAnyPublisher(),
+            coordinator.$cursorBubbleText.map(\.isEmpty).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            coordinator.$annotations.map(\.isEmpty).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            coordinator.$isDictating.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            coordinator.$settings.map(\.showCursorSpeechBubble).removeDuplicates().map { _ in () }.eraseToAnyPublisher()
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] in
+            self?.overlayController?.syncDynamicWindows()
+        }
+        .store(in: &cancellables)
+
+        coordinator.memoryStore.$workflows
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.rebuildWorkflowsMenu()
+            }
+            .store(in: &cancellables)
+    }
+
+    private func rebuildWorkflowsMenu() {
+        guard let wfMenu = workflowsSubmenu else { return }
+        wfMenu.removeAllItems()
+        let workflows = coordinator.memoryStore.workflows
+        if workflows.isEmpty {
+            let empty = NSMenuItem(title: "No saved workflows", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            wfMenu.addItem(empty)
+            return
+        }
+        for wf in workflows {
+            let item = NSMenuItem(
+                title: "\(wf.name)  (/\((wf.trigger)))",
+                action: #selector(runMenuWorkflow(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = wf.id
+            wfMenu.addItem(item)
+        }
+    }
+
+    @objc private func runMenuWorkflow(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID,
+              let wf = coordinator.memoryStore.workflows.first(where: { $0.id == id }) else { return }
+        coordinator.runWorkflow(wf)
     }
 
     // MARK: - Actions

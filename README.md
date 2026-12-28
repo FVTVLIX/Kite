@@ -30,7 +30,7 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
 ## What Kite Does Right Now
 
 ### 1. Cursor-Attached Visual Companion
-- **Always-Visible Cursor Kite Star**: A subtle, soft-tipped `24pt` 4-color Kite Star rests beside your pointer across apps. It stays completely stationary while idle and animates (spins, glimmers, and shuffles colors) only when Kite is thinking, listening, or acting.
+- **Always-Visible Cursor Kite Star (Zero-Lag Native Tracking)**: A subtle, soft-tipped `24pt` 4-color Kite Star lives in its own lightweight `48×48` hardware-accelerated floating window driven directly by macOS mouse events (zero SwiftUI redraws during movement, zero full-screen WindowServer overdraw over browsers, and seamless multi-monitor support). It stays completely stationary while idle and animates (spins, glimmers, and shuffles colors) only when Kite is thinking, listening, or acting.
 - **Real-Time Streaming Cursor Bubble**: Responses stream word-by-word via Server-Sent Events (`streamGenerateContent?alt=sse`) inside a luminous color-shifting bubble right next to the star, then automatically fade away once your task is done.
 - **Top-Notch Prompt Capsule**: Drops smoothly from the top notch with a slow-flowing 4-color perimeter glow and auto-hides after inactivity while keeping the Kite Star visible on your cursor.
 - **Live Voice Dictation (`⌥D`)**: Dictate questions or commands directly into the prompt bar using macOS Speech Recognition, with automatic submit after a brief silence.
@@ -50,6 +50,9 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
   - **Apple Shortcuts**: Trigger any installed Shortcut (`run_shortcut`).
   - **App & Web Launcher**: Open macOS apps (`open_app`) or URLs/searches (`open_url`) directly.
 - **Two-Way Gemini Live Voice + Screen**: Real-time WebSocket (`BidiGenerateContent`) voice sessions with 16kHz mic capture, 24kHz audio playback, barge-in interruption, and automatic Live-capable model discovery.
+- **Persistent Local Memory & Custom Saved Workflows**:
+  - Tell Kite *"remember that my standup is at 9:30 AM"* or *"prefer concise bullet points"* (`save_memory` / `forget_memory`) — stored privately on your Mac in `0600` JSON (`~/Library/Application Support/Kite/memory_and_workflows.json`).
+  - Save reusable workflows (`save_workflow`) or edit them in Settings, then trigger them anytime by typing `/trigger` (e.g., `/polish`, `/save note`, `/action items`, or `/morning`) in the Top-Notch prompt bar or via the menu bar / `···` menu.
 
 ### 3. Privacy & Safety Guardrails
 - **Password-Manager Blackout**: Automatically detects and redacts password managers (1Password, Bitwarden, Apple Passwords, Keychain Access, Dashlane, KeePassXC) from screen captures.
@@ -134,17 +137,14 @@ open ~/Applications/Kite.app
 
 Kite is being built iteratively toward a full-featured visual cursor companion and trustworthy desktop pilot.
 
-### Shipped in Current Preview (`v0.2.0-alpha`)
-- [x] **Core Native macOS Shell** — Pure Swift/SwiftUI overlay, always-visible cursor Kite Star, Top-Notch prompt capsule with auto-hide, Google AI Studio & Vertex AI auth, password-manager blackout, and Safety Gate
+### Shipped in Current Preview
+- [x] **Core Native macOS Shell** — Pure Swift/SwiftUI overlay, always-visible cursor Kite Star (zero-lag dedicated hardware window), Top-Notch prompt capsule with auto-hide, Google AI Studio & Vertex AI auth, password-manager blackout, and Safety Gate
 - [x] **Milestone 1: Rich Accessibility UI Tree Grounding** — Bounded `AXUIElement` walker, system-wide cursor hit-testing, and pixel-accurate `click_element(id)`
 - [x] **Milestone 2: Real-Time Token Streaming & Live Voice Polish** — Word-by-word SSE streaming into the auto-hiding cursor bubble + automatic Live Voice model discovery
 - [x] **Milestone 3: Native macOS App & System Integrations** — Apple Notes, Reminders, Calendar, Mail drafts, Finder reveal, Apple Shortcuts, and clipboard-preserving in-place text insertion
+- [x] **Milestone 4: Persistent Local Memory & Custom Saved Workflows** — Private local `0600` memory (*"remember this"* / *"forget…"*) + reusable `/trigger` custom workflows with Settings & menu integration
 
 ### Up Next
-- [ ] **Milestone 4: Persistent Local Memory & Custom Saved Workflows**
-  - Local opt-in memory (*"remember my preferred meeting hours / signature / project folder"*) stored privately on disk
-  - Custom saved multi-step workflows triggered by a short phrase or hotkey (e.g., *"morning standup"*, *"file this receipt"*)
-  - Manage, edit, and clear memories & workflows in Settings
 - [ ] **Milestone 5: Deeper Visual Companion & Multi-Step Autonomy**
   - Visual step-by-step walkthrough callouts & directional guides for complex apps
   - Pause / resume / step-through controls for multi-step desktop runs
@@ -185,6 +185,8 @@ Sources/
     │   ├── DesktopInputExecutor.swift      # CGEvent executor, SafetyGate, mouse takeover detection
     │   ├── GlobalHotkeyManager.swift       # Carbon global hotkeys (⌥Space, ⌥D, ⌥S, ⌥Esc)
     │   └── MacOSIntegrationTools.swift     # Notes, Reminders, Calendar, Mail drafts, Finder, Shortcuts
+    ├── Memory/
+    │   └── MemoryAndWorkflowStore.swift    # Private 0600 local memory & /trigger workflow persistence
     ├── Models/
     │   └── Models.swift              # Core data models, settings, actions, annotations
     └── UI/

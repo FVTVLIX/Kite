@@ -66,6 +66,7 @@ public enum SafetyGate {
         switch action.kind {
         case .annotateBox, .annotateArrow, .clearAnnotations, .copyToClipboard,
              .createNote, .createReminder, .createCalendarEvent, .draftEmail, .revealInFinder,
+             .saveMemory, .forgetMemory, .saveWorkflow,
              .wait, .finish, .move:
             return nil
         default:
@@ -257,7 +258,8 @@ public final class DesktopInputExecutor: @unchecked Sendable {
             return "Inserted text."
 
         case .openApp, .openURL, .copyToClipboard,
-             .createNote, .createReminder, .createCalendarEvent, .draftEmail, .revealInFinder, .runShortcut:
+             .createNote, .createReminder, .createCalendarEvent, .draftEmail, .revealInFinder, .runShortcut,
+             .saveMemory, .forgetMemory, .saveWorkflow:
             return nil
 
         case .wait(let seconds):

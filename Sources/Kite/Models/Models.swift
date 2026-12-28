@@ -114,6 +114,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var speakResponsesAloud: Bool = false
     public var hudAutoHideSeconds: Double = 12.0
     public var bubbleAutoHideSeconds: Double = 6.0
+    public var enableLocalMemory: Bool = true
 
     public var redactedBundleIDs: [String] = [
         "com.1password.1password",
@@ -150,6 +151,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         speakResponsesAloud = try c.decodeIfPresent(Bool.self, forKey: .speakResponsesAloud) ?? defaults.speakResponsesAloud
         hudAutoHideSeconds = try c.decodeIfPresent(Double.self, forKey: .hudAutoHideSeconds) ?? defaults.hudAutoHideSeconds
         bubbleAutoHideSeconds = try c.decodeIfPresent(Double.self, forKey: .bubbleAutoHideSeconds) ?? defaults.bubbleAutoHideSeconds
+        enableLocalMemory = try c.decodeIfPresent(Bool.self, forKey: .enableLocalMemory) ?? defaults.enableLocalMemory
         redactedBundleIDs = try c.decodeIfPresent([String].self, forKey: .redactedBundleIDs) ?? defaults.redactedBundleIDs
     }
 
@@ -266,6 +268,9 @@ public enum DesktopActionKind: Equatable, Sendable {
     case draftEmail(to: String, subject: String, body: String)
     case revealInFinder(path: String)
     case runShortcut(name: String, input: String?)
+    case saveMemory(content: String, category: String)
+    case forgetMemory(query: String)
+    case saveWorkflow(name: String, trigger: String, instructions: String, mode: KiteMode)
     case wait(seconds: Double)
     case annotateBox(rect: NormalizedRect, label: String?)
     case annotateArrow(from: NormalizedPoint, to: NormalizedPoint, label: String?)
@@ -296,6 +301,7 @@ public struct DesktopAction: Identifiable, Equatable, Sendable {
             return to
         case .typeText, .pressKey, .openApp, .openURL, .insertText, .copyToClipboard,
              .createNote, .createReminder, .createCalendarEvent, .draftEmail, .revealInFinder, .runShortcut,
+             .saveMemory, .forgetMemory, .saveWorkflow,
              .wait, .clearAnnotations, .finish:
             return nil
         }

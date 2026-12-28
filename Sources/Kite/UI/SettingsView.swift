@@ -17,6 +17,12 @@ public struct SettingsView: View {
     @State private var gcloudAccount: String?
     @State private var isCheckingGCloud = false
     @State private var isVisible = false
+    @State private var newMemoryDraft: String = ""
+    @State private var newMemoryCategory: String = "preference"
+    @State private var newWorkflowName: String = ""
+    @State private var newWorkflowTrigger: String = ""
+    @State private var newWorkflowInstructions: String = ""
+    @State private var newWorkflowMode: KiteMode = .auto
 
     private let permissionPollTimer = Timer.publish(every: 2.0, on: .main, in: .common).autoconnect()
 
@@ -355,7 +361,148 @@ public struct SettingsView: View {
                         .padding(8)
                     }
 
-                    // 5. Safety & Privacy (Freefall-style Guardrails)
+                    // 5. Local Memory & Custom Saved Workflows (Milestone 4)
+                    GroupBox("Local Memory & Saved Workflows") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Toggle(
+                                "Enable private local memory (stored only on this Mac in Application Support)",
+                                isOn: $coordinator.settings.enableLocalMemory
+                            )
+
+                            HStack(spacing: 6) {
+                                TextField("Add a preference or fact (e.g. \"Always write concise bullets\")", text: $newMemoryDraft)
+                                    .textFieldStyle(.roundedBorder)
+                                    .onSubmit { addMemoryAction() }
+
+                                Picker("", selection: $newMemoryCategory) {
+                                    Text("Preference").tag("preference")
+                                    Text("Fact").tag("fact")
+                                    Text("Contact").tag("contact")
+                                    Text("Context").tag("context")
+                                }
+                                .labelsHidden()
+                                .frame(width: 98)
+
+                                Button("Remember") {
+                                    addMemoryAction()
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(newMemoryDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+
+                            if coordinator.memoryStore.memories.isEmpty {
+                                Text("No memories saved yet. Tell Kite \"remember that…\" anytime or add one above.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ForEach(coordinator.memoryStore.memories) { item in
+                                        HStack(spacing: 8) {
+                                            Text(item.category.uppercased())
+                                                .font(.system(size: 9.5, weight: .bold))
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 2)
+                                                .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                                            Text(item.content)
+                                                .font(.caption)
+                                                .lineLimit(2)
+                                            Spacer()
+                                            Button {
+                                                coordinator.memoryStore.deleteMemory(id: item.id)
+                                            } label: {
+                                                Image(systemName: "trash")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            .buttonStyle(.borderless)
+                                        }
+                                    }
+                                    HStack {
+                                        Spacer()
+                                        Button("Clear All Memories", role: .destructive) {
+                                            coordinator.memoryStore.clearAllMemories()
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .font(.caption)
+                                    }
+                                }
+                            }
+
+                            Divider()
+
+                            Text("Custom Saved Workflows (type /trigger in the notch bar or run from menu)")
+                                .font(.caption.weight(.semibold))
+
+                            HStack(spacing: 6) {
+                                TextField("Name (e.g. Morning Brief)", text: $newWorkflowName)
+                                    .textFieldStyle(.roundedBorder)
+                                TextField("Trigger (e.g. morning)", text: $newWorkflowTrigger)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 135)
+                                Picker("", selection: $newWorkflowMode) {
+                                    Text("Auto").tag(KiteMode.auto)
+                                    Text("Highlight").tag(KiteMode.guide)
+                                    Text("Automate").tag(KiteMode.computerUse)
+                                }
+                                .labelsHidden()
+                                .frame(width: 92)
+                            }
+
+                            HStack(spacing: 6) {
+                                TextField("Instructions (optional {input} placeholder for extra text)", text: $newWorkflowInstructions)
+                                    .textFieldStyle(.roundedBorder)
+                                    .onSubmit { addWorkflowAction() }
+                                Button("Save Workflow") {
+                                    addWorkflowAction()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(
+                                    newWorkflowName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                    newWorkflowInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                )
+                            }
+
+                            ForEach(coordinator.memoryStore.workflows) { wf in
+                                HStack(alignment: .top, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(wf.name)
+                                                .font(.caption.weight(.semibold))
+                                            Text("/\(wf.trigger)")
+                                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                                .foregroundStyle(.blue)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Capsule().fill(Color.blue.opacity(0.12)))
+                                        }
+                                        Text(wf.instructions)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                    }
+                                    Spacer()
+                                    Button("Run") {
+                                        coordinator.runWorkflow(wf)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+
+                                    Button {
+                                        coordinator.memoryStore.deleteWorkflow(id: wf.id)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                        .padding(8)
+                    }
+
+                    // 6. Safety & Privacy (Freefall-style Guardrails)
                     GroupBox("Safety & Privacy Guardrails") {
                         VStack(alignment: .leading, spacing: 8) {
                             Toggle(
@@ -524,5 +671,28 @@ public struct SettingsView: View {
             gcloudAccount = await coordinator.authManager.activeGCloudAccountEmail()
             isCheckingGCloud = false
         }
+    }
+
+    private func addMemoryAction() {
+        let trimmed = newMemoryDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        coordinator.memoryStore.addMemory(content: trimmed, category: newMemoryCategory)
+        newMemoryDraft = ""
+    }
+
+    private func addWorkflowAction() {
+        let name = newWorkflowName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let instructions = newWorkflowInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !instructions.isEmpty else { return }
+        let trigger = newWorkflowTrigger.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? name : newWorkflowTrigger
+        coordinator.memoryStore.upsertWorkflow(
+            name: name,
+            trigger: trigger,
+            instructions: instructions,
+            preferredMode: newWorkflowMode
+        )
+        newWorkflowName = ""
+        newWorkflowTrigger = ""
+        newWorkflowInstructions = ""
     }
 }
