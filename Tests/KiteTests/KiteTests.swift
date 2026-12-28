@@ -841,4 +841,23 @@ final class KiteTests: XCTestCase {
         XCTAssertTrue(coord.chatMessages.isEmpty)
         XCTAssertTrue(coord.annotations.isEmpty)
     }
+
+    @MainActor
+    func testAnchorHoldAndSmoothReturnToCursorLifecycle() async {
+        let coord = KiteCoordinator()
+        var emittedPoints: [NSPoint] = []
+        coord.onStarScreenPointChanged = { pt in
+            emittedPoints.append(pt)
+        }
+
+        coord.anchorStarAtTarget(holdSeconds: 2.5)
+        XCTAssertTrue(coord.isAutopilotActive)
+
+        coord.smoothReturnStarToCursor(duration: 0.18)
+        XCTAssertTrue(coord.isAutopilotActive)
+        try? await Task.sleep(nanoseconds: 280_000_000)
+
+        XCTAssertFalse(coord.isAutopilotActive)
+        XCTAssertFalse(emittedPoints.isEmpty)
+    }
 }

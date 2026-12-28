@@ -308,17 +308,18 @@ public final class OverlayWindowController {
         let x = full.midX - width / 2
         // Detect physical MacBook notch (auxiliary top-left & top-right safe areas exist around the notch)
         let hasPhysicalNotch = screen.auxiliaryTopLeftArea != nil && screen.auxiliaryTopRightArea != nil
-        let topGap: CGFloat = hasPhysicalNotch ? 4 : 10
+        // Slight clean floating pop-out margin beneath the notch/menu bar
+        let topGap: CGFloat = hasPhysicalNotch ? 8 : 14
         let topEdge = visible.maxY - topGap
         let finalFrame = NSRect(x: x, y: topEdge - height, width: width, height: height)
 
         if animated {
-            let startFrame = NSRect(x: x, y: topEdge - height + 24, width: width, height: height)
+            let startFrame = NSRect(x: x, y: topEdge - height + 18, width: width, height: height)
             panel.alphaValue = 0
             panel.setFrame(startFrame, display: true)
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                ctx.duration = 0.26
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 panel.animator().alphaValue = 1
                 panel.animator().setFrame(finalFrame, display: true)
             }

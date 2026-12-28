@@ -524,11 +524,12 @@ private struct ShiningCursorBubble: View {
             .shadow(color: GoogleGeminiPalette.blue.opacity(0.34), radius: 11, x: 0, y: 4)
             .shadow(color: .black.opacity(0.24), radius: 6, x: 0, y: 2)
             .scaleEffect(appeared ? 1.0 : 0.88, anchor: pointsRight ? .topTrailing : .topLeading)
+            .offset(y: appeared ? 0 : 4)
             .opacity(appeared ? 1.0 : 0.0)
-            .animation(.spring(response: 0.24, dampingFraction: 0.84), value: displayedText.count)
+            .animation(.spring(response: 0.28, dampingFraction: 0.82), value: displayedText.count)
             .onAppear {
                 syncDisplayedText(to: text)
-                withAnimation(.spring(response: 0.26, dampingFraction: 0.80)) {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
                     appeared = true
                 }
             }

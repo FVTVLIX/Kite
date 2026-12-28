@@ -138,7 +138,7 @@ public final class KiteCoordinator: ObservableObject {
     }
 
     public var isAutopilotActive: Bool {
-        if isAutopilotGliding || isStarAnchoredToTarget || isGuidedTourActive { return true }
+        if isAutopilotGliding || isReturningToCursor || isStarAnchoredToTarget || isGuidedTourActive { return true }
         if case .acting = state { return true }
         return false
     }
@@ -158,6 +158,7 @@ public final class KiteCoordinator: ObservableObject {
 
     private var activeTask: Task<Void, Never>?
     private var guidedTourTask: Task<Void, Never>?
+    private var returnGlideTask: Task<Void, Never>?
     private var guidedTourSkipContinuation: CheckedContinuation<Void, Never>?
     private var hudAutoHideTask: Task<Void, Never>?
     private var bubbleAutoHideTask: Task<Void, Never>?
@@ -173,8 +174,11 @@ public final class KiteCoordinator: ObservableObject {
     private var localMouseMonitor: Any?
     private var shakeDetector = CursorShakeDetector()
     private var isAutopilotGliding: Bool = false
+    private var isReturningToCursor: Bool = false
     private var isStarAnchoredToTarget: Bool = false
+    private var anchorHoldUntil: Date = .distantPast
     private var anchorStartMouseLocation: NSPoint?
+    private var currentStarScreenPointCache: NSPoint = NSEvent.mouseLocation
     private var workspaceObserver: NSObjectProtocol?
     private var lastExternalApp: NSRunningApplication?
     private var guideHistory: [String] = []
@@ -323,8 +327,7 @@ public final class KiteCoordinator: ObservableObject {
 
             self.cursorBubbleText = ""
             if self.isStarAnchoredToTarget {
-                self.isStarAnchoredToTarget = false
-                self.onStarScreenPointChanged?(self.currentStarScreenPoint())
+                self.smoothReturnStarToCursor(duration: 0.36)
             }
             if case .guiding = self.state {
                 self.state = .summoned
@@ -439,8 +442,7 @@ public final class KiteCoordinator: ObservableObject {
         isGuidedTourActive = true
         guidedTourTotal = stops.count
         guidedTourIndex = 0
-        isStarAnchoredToTarget = true
-        anchorStartMouseLocation = NSEvent.mouseLocation
+        anchorStarAtTarget(holdSeconds: 3.0)
         if let displayBounds { lastCaptureDisplayBounds = displayBounds }
 
         let displaySummary = summary.isEmpty ? "Here's what stands out on your screen:" : summary
@@ -502,18 +504,9 @@ public final class KiteCoordinator: ObservableObject {
             self.guidedTourTotal = 0
             self.guidedTourIndex = 0
             self.guidedTourCurrentTitle = ""
-
-            if let cursorNorm = self.currentCursorNormalizedPoint() {
-                let home = NormalizedPoint(
-                    x: min(max(cursorNorm.x + 19, 28), 972),
-                    y: min(max(cursorNorm.y - 15, 28), 972)
-                )
-                await self.glideCompanion(to: home, duration: 0.28, displayBounds: nil)
-            }
-            self.isStarAnchoredToTarget = false
             self.activeHighlightedSlideID = nil
-            self.anchorStartMouseLocation = nil
-            self.onStarScreenPointChanged?(self.currentStarScreenPoint())
+
+            self.smoothReturnStarToCursor(duration: 0.38)
             self.state = self.isSummoned ? .summoned : (self.isStarVisible ? .summoned : .dormant)
             self.scheduleHUDAutoHide()
         }
@@ -541,10 +534,13 @@ public final class KiteCoordinator: ObservableObject {
         if wasActive {
             annotations.removeAll()
             cursorBubbleText = ""
-            isStarAnchoredToTarget = false
-            anchorStartMouseLocation = nil
+            activeHighlightedSlideID = nil
             if returnToCursor {
-                onStarScreenPointChanged?(currentStarScreenPoint())
+                smoothReturnStarToCursor(duration: 0.34)
+            } else {
+                isStarAnchoredToTarget = false
+                anchorStartMouseLocation = nil
+                anchorHoldUntil = .distantPast
             }
             if isSummoned {
                 state = .summoned
@@ -754,10 +750,12 @@ public final class KiteCoordinator: ObservableObject {
     /// Re-focuses any slide/spot from a past or active Guided Tour directly from the Notch Chat!
     public func focusTourStop(_ stop: GuidedTourStop) {
         cancelAutoHideTimers()
+        returnGlideTask?.cancel()
+        returnGlideTask = nil
+        isReturningToCursor = false
         stopGuidedTour(returnToCursor: false)
         activeHighlightedSlideID = stop.id
-        isStarAnchoredToTarget = true
-        anchorStartMouseLocation = NSEvent.mouseLocation
+        anchorStarAtTarget(holdSeconds: 2.8)
         annotations.removeAll()
 
         let perch: NormalizedPoint
@@ -779,7 +777,7 @@ public final class KiteCoordinator: ObservableObject {
         state = .guiding(stop.title)
         let bounds = lastCaptureDisplayBounds
         Task { [weak self] in
-            await self?.glideCompanion(to: perch, duration: 0.34, displayBounds: bounds)
+            await self?.glideCompanion(to: perch, duration: 0.42, displayBounds: bounds)
         }
         scheduleBubbleAutoHide(for: stop.callout, isQuickActionCompletion: false)
     }
@@ -787,9 +785,11 @@ public final class KiteCoordinator: ObservableObject {
     /// Re-focuses any single highlight box attached to a chat message!
     public func focusHighlight(rect: NormalizedRect, label: String?) {
         cancelAutoHideTimers()
+        returnGlideTask?.cancel()
+        returnGlideTask = nil
+        isReturningToCursor = false
         stopGuidedTour(returnToCursor: false)
-        isStarAnchoredToTarget = true
-        anchorStartMouseLocation = NSEvent.mouseLocation
+        anchorStarAtTarget(holdSeconds: 2.8)
         annotations = [OverlayAnnotation(kind: .box, rect: rect, label: label)]
         let perch = NormalizedPoint(
             x: min(rect.x + rect.width + 18, 955),
@@ -801,7 +801,63 @@ public final class KiteCoordinator: ObservableObject {
         }
         let bounds = lastCaptureDisplayBounds
         Task { [weak self] in
-            await self?.glideCompanion(to: perch, duration: 0.34, displayBounds: bounds)
+            await self?.glideCompanion(to: perch, duration: 0.42, displayBounds: bounds)
+        }
+    }
+
+    /// Anchors the Kite Star beside a highlighted spot with a protected dwell hold so casual mouse movement
+    /// doesn't immediately yank the star away.
+    public func anchorStarAtTarget(holdSeconds: TimeInterval = 2.6) {
+        returnGlideTask?.cancel()
+        returnGlideTask = nil
+        isReturningToCursor = false
+        isStarAnchoredToTarget = true
+        anchorStartMouseLocation = NSEvent.mouseLocation
+        anchorHoldUntil = Date().addingTimeInterval(holdSeconds)
+    }
+
+    /// Smoothly glides the Kite Star from its current on-screen perch back to the live moving mouse cursor
+    /// instead of snapping instantaneously.
+    public func smoothReturnStarToCursor(duration: TimeInterval = 0.38) {
+        returnGlideTask?.cancel()
+        isStarAnchoredToTarget = false
+        anchorStartMouseLocation = nil
+        anchorHoldUntil = .distantPast
+        isReturningToCursor = true
+
+        let startScreen = currentStarScreenPointCache
+        returnGlideTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.isReturningToCursor = false
+                self.returnGlideTask = nil
+            }
+            let startTime = ProcessInfo.processInfo.systemUptime
+            let clampedDuration = max(0.18, duration)
+
+            while !Task.isCancelled {
+                let elapsed = ProcessInfo.processInfo.systemUptime - startTime
+                let rawT = min(max(elapsed / clampedDuration, 0), 1)
+                // Silky ease-out quartic curve converging onto the LIVE moving mouse cursor
+                let eased = 1.0 - pow(1.0 - rawT, 4.0)
+                let liveTarget = self.currentStarScreenPoint()
+                let dist = hypot(liveTarget.x - startScreen.x, liveTarget.y - startScreen.y)
+                let arcLift = sin(rawT * .pi) * min(20.0, dist * 0.06)
+
+                let pt = NSPoint(
+                    x: startScreen.x + (liveTarget.x - startScreen.x) * eased,
+                    y: startScreen.y + (liveTarget.y - startScreen.y) * eased + arcLift
+                )
+                self.currentStarScreenPointCache = pt
+                self.onStarScreenPointChanged?(pt)
+
+                if rawT >= 1.0 || hypot(liveTarget.x - pt.x, liveTarget.y - pt.y) < 1.2 {
+                    self.currentStarScreenPointCache = liveTarget
+                    self.onStarScreenPointChanged?(liveTarget)
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 8_000_000) // ~120fps fluid return
+            }
         }
     }
 
@@ -1281,9 +1337,8 @@ public final class KiteCoordinator: ObservableObject {
                         focusedLabel = label
                         self.annotations = [OverlayAnnotation(kind: .box, rect: rect, label: label)]
                         let perch = NormalizedPoint(x: min(rect.x + rect.width + 20, 945), y: max(rect.y - 10, 44))
-                        self.isStarAnchoredToTarget = true
-                        self.anchorStartMouseLocation = NSEvent.mouseLocation
-                        await self.glideCompanion(to: perch, duration: 0.34, displayBounds: snapshot.displayBounds)
+                        self.anchorStarAtTarget(holdSeconds: 2.6)
+                        await self.glideCompanion(to: perch, duration: 0.40, displayBounds: snapshot.displayBounds)
                     }
                 } else if let region = regionToUse {
                     self.annotations = [OverlayAnnotation(kind: .box, rect: region, label: "Focused Area")]
@@ -1593,9 +1648,8 @@ public final class KiteCoordinator: ObservableObject {
                                 x: min(rect.x + rect.width + 20, 945),
                                 y: min(max(rect.y + min(rect.height * 0.3, 30), 44), 920)
                             )
-                            self.isStarAnchoredToTarget = true
-                            self.anchorStartMouseLocation = NSEvent.mouseLocation
-                            await self.glideCompanion(to: perch, duration: 0.34, displayBounds: snapshot.displayBounds)
+                            self.anchorStarAtTarget(holdSeconds: 2.6)
+                            await self.glideCompanion(to: perch, duration: 0.40, displayBounds: snapshot.displayBounds)
                         }
                         if self.lastAssistantMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             let fallback = try await self.computerUseAgent.streamTextAnswerFallback(
@@ -1765,41 +1819,58 @@ public final class KiteCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - Companion Flight & Visual Annotations
+    // MARK: - Companion Flight & Visual Annotations (Monotonic 120fps Quintic Easing)
 
     public func glideCompanion(
         to target: NormalizedPoint,
-        duration: Double = 0.34,
+        duration: Double = 0.42,
         displayBounds: CGRect? = nil
     ) async {
+        returnGlideTask?.cancel()
+        returnGlideTask = nil
+        isReturningToCursor = false
         isAutopilotGliding = true
         defer { isAutopilotGliding = false }
 
-        let start = companionPosition
-        let steps = max(8, Int(duration * 60))
-        let stepNanos = UInt64((duration / Double(steps)) * 1_000_000_000)
+        let startScreen = currentStarScreenPointCache
+        guard let endScreen = screenPoint(for: target, displayBounds: displayBounds) else {
+            companionPosition = target
+            return
+        }
 
-        for i in 1...steps {
-            if Task.isCancelled { break }
-            let rawT = Double(i) / Double(steps)
-            // Smooth spring-like ease-out cubic
-            let eased = 1.0 - pow(1.0 - rawT, 3.0)
-            // Subtle arc so the Star glides organically instead of rigidly
-            let arcOffset = sin(rawT * .pi) * -18.0
-            let pt = NormalizedPoint(
-                x: start.x + (target.x - start.x) * eased,
-                y: start.y + (target.y - start.y) * eased + arcOffset
+        let startNorm = companionPosition
+        let dist = hypot(endScreen.x - startScreen.x, endScreen.y - startScreen.y)
+        let clampedDuration = max(0.20, duration)
+        let startTime = ProcessInfo.processInfo.systemUptime
+        // Proportional gentle arc (like a kite catching a breeze) without over-shooting short hops
+        let arcHeight = min(28.0, max(6.0, dist * 0.08))
+
+        while !Task.isCancelled {
+            let elapsed = ProcessInfo.processInfo.systemUptime - startTime
+            let rawT = min(max(elapsed / clampedDuration, 0), 1)
+            // Silky quintic ease-in-out
+            let eased: Double = rawT < 0.5
+                ? 16.0 * pow(rawT, 5.0)
+                : 1.0 - pow(-2.0 * rawT + 2.0, 5.0) / 2.0
+
+            let arc = sin(rawT * .pi) * arcHeight
+            let screenPt = NSPoint(
+                x: startScreen.x + (endScreen.x - startScreen.x) * eased,
+                y: startScreen.y + (endScreen.y - startScreen.y) * eased + arc
             )
-            companionPosition = pt
-            if let screenPt = screenPoint(for: pt, displayBounds: displayBounds) {
-                onStarScreenPointChanged?(screenPt)
-            }
-            try? await Task.sleep(nanoseconds: stepNanos)
+            currentStarScreenPointCache = screenPt
+            companionPosition = NormalizedPoint(
+                x: startNorm.x + (target.x - startNorm.x) * eased,
+                y: startNorm.y + (target.y - startNorm.y) * eased
+            )
+            onStarScreenPointChanged?(screenPt)
+
+            if rawT >= 1.0 { break }
+            try? await Task.sleep(nanoseconds: 8_000_000) // ~120fps ProMotion smoothness
         }
         companionPosition = target
-        if let screenPt = screenPoint(for: target, displayBounds: displayBounds) {
-            onStarScreenPointChanged?(screenPt)
-        }
+        currentStarScreenPointCache = endScreen
+        onStarScreenPointChanged?(endScreen)
     }
 
     // MARK: - Zero-Lag Event-Driven Cursor Tracking & Shake Summon
@@ -1841,6 +1912,7 @@ public final class KiteCoordinator: ObservableObject {
         guard isStarVisible,
               settings.followCursorWhenActive,
               !isAutopilotGliding,
+              !isReturningToCursor,
               !isGuidedTourActive,
               !isSelectingRegion else {
             return
@@ -1849,17 +1921,20 @@ public final class KiteCoordinator: ObservableObject {
         // Keep Star perched by the target while actively automating clicks
         if case .acting = state { return }
 
-        // If Star is anchored beside a highlighted spot it's explaining, ignore slight jitter;
-        // smoothly rejoin the cursor if the user intentionally sweeps the mouse away (> 130pt).
+        // While anchored beside a highlighted spot, ALWAYS stay anchored during the protected hold duration
+        // (~2.6s), and afterwards smoothly glide back to the live cursor instead of abruptly jumping!
         if isStarAnchoredToTarget {
+            if Date() < anchorHoldUntil {
+                return
+            }
             if let start = anchorStartMouseLocation {
                 let moved = hypot(loc.x - start.x, loc.y - start.y)
-                if moved < 130 {
+                if moved < 160 {
                     return
                 }
             }
-            isStarAnchoredToTarget = false
-            anchorStartMouseLocation = nil
+            smoothReturnStarToCursor(duration: 0.38)
+            return
         }
 
         // Update `pinnedCursorPoint` (plain non-@Published) whenever outside the Top-Notch HUD
@@ -1873,7 +1948,9 @@ public final class KiteCoordinator: ObservableObject {
         }
 
         // Move tiny floating starWindow instantaneously via GPU WindowServer setFrameOrigin
-        onStarScreenPointChanged?(NSPoint(x: loc.x + 22, y: loc.y + 14))
+        let starPt = NSPoint(x: loc.x + 22, y: loc.y + 14)
+        currentStarScreenPointCache = starPt
+        onStarScreenPointChanged?(starPt)
     }
 
     public func spawnClickRipple(at point: NormalizedPoint) {
