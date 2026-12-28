@@ -12,21 +12,19 @@ ENTITLEMENTS_PATH="$ROOT_DIR/scripts/Kite.entitlements"
 echo "Building ${APP_NAME} (${BUILD_CONFIG}, v${APP_VERSION})..."
 cd "$ROOT_DIR"
 
-EXTRA_FLAGS=()
-if [[ -n "${SWIFT_EXTRA_FLAGS:-}" ]]; then
-  # shellcheck disable=SC2206
-  EXTRA_FLAGS=(${SWIFT_EXTRA_FLAGS})
-fi
-
-ARCH_FLAGS=()
+SWIFT_BUILD_ARGS=(-c "$BUILD_CONFIG")
 if [[ "${UNIVERSAL:-0}" == "1" ]]; then
   echo "Building Universal macOS binary (arm64 + x86_64)..."
-  ARCH_FLAGS=(--arch arm64 --arch x86_64)
+  SWIFT_BUILD_ARGS+=(--arch arm64 --arch x86_64)
+fi
+if [[ -n "${SWIFT_EXTRA_FLAGS:-}" ]]; then
+  # shellcheck disable=SC2206
+  SWIFT_BUILD_ARGS+=(${SWIFT_EXTRA_FLAGS})
 fi
 
-swift build -c "$BUILD_CONFIG" "${ARCH_FLAGS[@]}" "${EXTRA_FLAGS[@]}"
+swift build "${SWIFT_BUILD_ARGS[@]}"
 
-BIN_PATH="$(swift build -c "$BUILD_CONFIG" "${ARCH_FLAGS[@]}" "${EXTRA_FLAGS[@]}" --show-bin-path)/${APP_NAME}"
+BIN_PATH="$(swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)/${APP_NAME}"
 if [[ ! -f "$BIN_PATH" ]]; then
   echo "Error: executable not found at $BIN_PATH" >&2
   exit 1
