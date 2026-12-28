@@ -624,4 +624,52 @@ final class KiteTests: XCTestCase {
         XCTAssertTrue(coord.activeWalkthroughSteps.isEmpty)
         XCTAssertTrue(coord.annotations.isEmpty)
     }
+
+    func testReleaseUpdateCheckerVersionComparisonAndJSONParsing() throws {
+        XCTAssertEqual(ReleaseUpdateChecker.compareVersions("v0.3.0-alpha", "0.2.0-alpha"), 1)
+        XCTAssertEqual(ReleaseUpdateChecker.compareVersions("0.3.0", "0.3.0-alpha"), 1)
+        XCTAssertEqual(ReleaseUpdateChecker.compareVersions("0.3.0-beta", "0.3.0-alpha"), 1)
+        XCTAssertEqual(ReleaseUpdateChecker.compareVersions("v0.3.0-alpha", "0.3.0-alpha"), 0)
+        XCTAssertEqual(ReleaseUpdateChecker.compareVersions("0.2.0-alpha", "0.3.0-alpha"), -1)
+
+        let payload = """
+        [
+          {
+            "tag_name": "v0.4.0-alpha",
+            "name": "Kite v0.4.0-alpha",
+            "html_url": "https://github.com/FVTVLIX/Kite/releases/tag/v0.4.0-alpha",
+            "prerelease": true,
+            "draft": false,
+            "body": "New features!",
+            "assets": [
+              {
+                "name": "Kite-v0.4.0-alpha-macos.dmg",
+                "browser_download_url": "https://github.com/FVTVLIX/Kite/releases/download/v0.4.0-alpha/Kite-v0.4.0-alpha-macos.dmg"
+              }
+            ]
+          },
+          {
+            "tag_name": "v0.9.0-draft",
+            "name": "Draft",
+            "html_url": "https://github.com/FVTVLIX/Kite/releases/tag/v0.9.0-draft",
+            "prerelease": true,
+            "draft": true,
+            "assets": []
+          }
+        ]
+        """.data(using: .utf8)!
+
+        let releases = ReleaseUpdateChecker.parseReleasesJSON(payload)
+        XCTAssertEqual(releases.count, 1)
+        XCTAssertEqual(releases.first?.tagName, "v0.4.0-alpha")
+        XCTAssertEqual(
+            releases.first?.dmgDownloadURL?.absoluteString,
+            "https://github.com/FVTVLIX/Kite/releases/download/v0.4.0-alpha/Kite-v0.4.0-alpha-macos.dmg"
+        )
+
+        let update = ReleaseUpdateChecker.latestUpdate(from: releases, currentVersion: "0.3.0-alpha")
+        XCTAssertEqual(update?.tagName, "v0.4.0-alpha")
+        XCTAssertNil(ReleaseUpdateChecker.latestUpdate(from: releases, currentVersion: "0.4.0-alpha"))
+        XCTAssertNil(ReleaseUpdateChecker.latestUpdate(from: releases, currentVersion: "0.3.0-alpha", includePrereleases: false))
+    }
 }

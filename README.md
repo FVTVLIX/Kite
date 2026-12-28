@@ -1,7 +1,9 @@
 # Kite for macOS
 
+[![macOS CI](https://github.com/FVTVLIX/Kite/actions/workflows/ci.yml/badge.svg)](https://github.com/FVTVLIX/Kite/actions/workflows/ci.yml)
+
 > [!WARNING]
-> **Work in Progress (Early Alpha Preview — `v0.2.0-alpha`)**
+> **Work in Progress (Early Alpha Preview — `v0.3.0-alpha`)**
 > Kite is under active development. Features, animations, keyboard shortcuts, and internal APIs are still evolving, and you may encounter rough edges. Early testing, bug reports, and feedback are very welcome!
 
 A pure **Swift / SwiftUI** native macOS cursor companion and desktop action pilot — powered by **Google Gemini APIs**.
@@ -61,6 +63,10 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
 - **Interactive Safety Gate**: Requires your explicit approval before executing sensitive or destructive actions (such as `Pay`, `Purchase`, `Delete`, `Send`, or typing into password fields).
 - **Human Takeover & Instant Kill Switch**: Moving your mouse during automation pauses execution immediately, and pressing **`⌥Esc`** aborts any active run on the spot.
 - **Direct-to-Google Architecture**: No intermediary backend servers, no analytics, and no telemetry. Kite talks directly from your Mac to Google's Gemini APIs using your own credentials.
+- **First-Run Guided Onboarding, In-App Update Checks & Customization**:
+  - Clean 3-step Welcome Guide walks new users through shortcuts, Google Gemini setup, and macOS permissions.
+  - Built-in GitHub Releases update checker (`Check for Updates…` in the menu bar or Settings) with direct `.dmg` download links.
+  - Customize cursor Kite Star size (`18pt–34pt`), bubble color drift speed, and notch/bubble auto-hide timers in Settings.
 
 ---
 
@@ -146,13 +152,13 @@ Kite is being built iteratively toward a full-featured visual cursor companion a
 - [x] **Milestone 3: Native macOS App & System Integrations** — Apple Notes, Reminders, Calendar, Mail drafts, Finder reveal, Apple Shortcuts, and clipboard-preserving in-place text insertion
 - [x] **Milestone 4: Persistent Local Memory & Custom Saved Workflows** — Private local `0600` memory (*"remember this"* / *"forget…"*) + reusable `/trigger` custom workflows with Settings & menu integration
 - [x] **Milestone 5: Deeper Visual Companion & Multi-Step Autonomy** — Interactive step-by-step visual walkthrough callouts & directional arrows (`show_walkthrough`), inline Pause / Resume / Step-Through controls for multi-step runs, active browser tab URL awareness (with token sanitization), and smart multi-display notch/monitor adaptation
+- [x] **Milestone 6: Public Release Polish & Distribution** — 3-step first-run guided onboarding flow, in-app GitHub Releases update checker, customizable star size & bubble color drift speed, and automated macOS 15 GitHub Actions CI
 
 ### Up Next
-- [ ] **Milestone 6: Public Release Polish & Distribution**
-  - Apple-notarized Universal `.dmg` releases (zero Gatekeeper warnings)
-  - In-app update checks against GitHub Releases
-  - First-run guided onboarding flow for permissions & API setup
-  - Customizable star size, bubble timing, notch behavior, and additional native macOS integrations
+- [ ] **Future: Automated Notarization & Beta Stabilization**
+  - Apple-notarized Universal `.dmg` releases in CI (zero Gatekeeper warnings on first open)
+  - Broader third-party app integrations & custom global hotkeys per saved workflow
+  - Automated UI reliability suite & beta polish toward `v1.0`
 
 ---
 
@@ -189,11 +195,14 @@ Sources/
     │   └── MemoryAndWorkflowStore.swift    # Private 0600 local memory & /trigger workflow persistence
     ├── Models/
     │   └── Models.swift              # Core data models, settings, actions, annotations
-    └── UI/
-        ├── KiteHUDPanel.swift        # Top-Notch prompt capsule & downward response/safety cards
-        ├── OverlayWindowController.swift   # Full-screen transparent overlay & notch window positioning
-        ├── SettingsView.swift        # Auth, permissions, notch auto-hide, privacy & safety controls
-        └── SparkleCompanionView.swift      # Cursor Kite Star, streaming cursor bubble, region lasso
+    ├── UI/
+    │   ├── KiteHUDPanel.swift        # Top-Notch prompt capsule, autopilot controls & walkthrough bar
+    │   ├── OnboardingView.swift      # 3-step first-run guided setup wizard
+    │   ├── OverlayWindowController.swift   # Dedicated zero-redraw star window, on-demand overlay & notch HUD
+    │   ├── SettingsView.swift        # Auth, permissions, memory, workflows, customization & updates
+    │   └── SparkleCompanionView.swift      # Cursor Kite Star, streaming cursor bubble, region lasso
+    └── Updates/
+        └── ReleaseUpdateChecker.swift      # Zero-dependency GitHub Releases update checker
 Tests/
 └── KiteTests/
     └── KiteTests.swift               # Unit tests (SSE parser, auth, SafetyGate, tools, settings)
@@ -215,7 +224,7 @@ To create clean release archives (Universal `arm64` + `x86_64` `.dmg`, `.zip`, a
 ./scripts/package-release.sh
 
 # Optionally specify a version tag or signing identity
-RELEASE_TAG="v0.2.0-alpha" CODESIGN_IDENTITY="Developer ID Application: ..." ./scripts/package-release.sh
+RELEASE_TAG="v0.3.0-alpha" CODESIGN_IDENTITY="Developer ID Application: ..." ./scripts/package-release.sh
 
 # Optionally notarize & staple with an Apple notarytool keychain profile
 NOTARY_PROFILE="kite-notary" ./scripts/package-release.sh

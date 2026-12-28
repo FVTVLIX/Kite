@@ -9,6 +9,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var workflowsSubmenu: NSMenu?
     private var overlayController: OverlayWindowController?
     private var settingsWindow: NSWindow?
+    private var onboardingWindow: NSWindow?
     private let hotkeyManager = GlobalHotkeyManager()
     private var cancellables = Set<AnyCancellable>()
 
@@ -36,11 +37,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         overlayController?.setStarVisible(coordinator.isStarVisible)
         overlayController?.setLauncherVisible(coordinator.settings.showFloatingLauncherButton)
 
-        // If no Google credentials are configured yet, open Settings on first launch
+        // If no Google credentials are configured yet, guide the user with first-run Onboarding (or Settings)
         if !coordinator.authManager.hasValidConfiguration(for: coordinator.settings) {
-            openSettings()
+            if !coordinator.settings.hasCompletedOnboarding {
+                openOnboarding()
+            } else {
+                openSettings()
+            }
         } else {
-            // Brief celebratory summon on launch so the user sees the Sparkle ready
+            if !coordinator.settings.hasCompletedOnboarding {
+                coordinator.settings.hasCompletedOnboarding = true
+            }
+            // Brief celebratory summon on launch so the user sees the Kite Star ready
             coordinator.summon()
         }
     }
@@ -109,6 +117,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Emergency Stop (⌥Esc)", action: #selector(emergencyStop), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Settings & Permissions…", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(withTitle: "Welcome Guide…", action: #selector(openOnboarding), keyEquivalent: "")
+        menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdatesMenuAction), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Kite", action: #selector(quitApp), keyEquivalent: "q")
 
@@ -294,6 +304,44 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator.emergencyStop()
     }
 
+    @objc public func openOnboarding() {
+        if onboardingWindow == nil {
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 540, height: 500),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = "Welcome to Kite"
+            win.center()
+            win.isReleasedWhenClosed = false
+            win.contentView = NSHostingView(
+                rootView: OnboardingView(
+                    coordinator: coordinator,
+                    onComplete: { [weak self] in
+                        self?.onboardingWindow?.orderOut(nil)
+                        self?.coordinator.summon()
+                    },
+                    onOpenFullSettings: { [weak self] in
+                        self?.onboardingWindow?.orderOut(nil)
+                        self?.openSettings()
+                    }
+                )
+            )
+            self.onboardingWindow = win
+        }
+        coordinator.refreshPermissions()
+        NSApp.activate(ignoringOtherApps: true)
+        onboardingWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func checkForUpdatesMenuAction() {
+        openSettings()
+        Task {
+            await coordinator.checkForUpdates()
+        }
+    }
+
     @objc public func openSettings() {
         if settingsWindow == nil {
             let win = NSWindow(
@@ -314,6 +362,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                     },
                     onRelaunchApp: { [weak self] in
                         self?.relaunchApp()
+                    },
+                    onOpenOnboarding: { [weak self] in
+                        self?.settingsWindow?.orderOut(nil)
+                        self?.openOnboarding()
                     }
                 )
             )

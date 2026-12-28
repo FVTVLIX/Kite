@@ -1,0 +1,28 @@
+name: macOS CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    name: Build & Test (macOS 15)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Swift Version
+        run: swift --version
+
+      - name: Run Unit Tests
+        run: swift test
+
+      - name: Build Release Binary & Validate Scripts
+        run: |
+          plutil -lint scripts/Kite.entitlements
+          bash -n scripts/build-app.sh
+          bash -n scripts/package-release.sh
+          CODESIGN_IDENTITY="-" INSTALL_DIR="$RUNNER_TEMP/KiteOut" ./scripts/build-app.sh release

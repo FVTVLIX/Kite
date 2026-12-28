@@ -293,6 +293,7 @@ public struct KiteCursorStarView: View {
     public var body: some View {
         let showBubble = coordinator.shouldShowCursorBubble
         let bubbleWidth: CGFloat = hasSubstantialBubbleResponse ? 296 : 210
+        let starSize = CGFloat(min(max(coordinator.settings.starSize, 18), 34))
 
         Group {
             if showBubble {
@@ -309,9 +310,9 @@ public struct KiteCursorStarView: View {
                     AnimatedGeminiSparkle(
                         state: coordinator.state,
                         audioLevel: effectiveAudioLevel,
-                        size: 24
+                        size: starSize
                     )
-                    .frame(width: 28, height: 28)
+                    .frame(width: max(28, starSize + 4), height: max(28, starSize + 4))
 
                     if !layout.placeBubbleOnLeft {
                         cursorSpeechBubble(width: bubbleWidth, pointsRight: false)
@@ -322,14 +323,14 @@ public struct KiteCursorStarView: View {
                         Spacer(minLength: 0)
                     }
                 }
-                .padding(.top, Self.starCenterInset - 14)
-                .padding(.horizontal, Self.starCenterInset - 14)
+                .padding(.top, max(4, Self.starCenterInset - max(28, starSize + 4) / 2))
+                .padding(.horizontal, max(4, Self.starCenterInset - max(28, starSize + 4) / 2))
                 .frame(width: Self.expandedSize.width, height: Self.expandedSize.height, alignment: .top)
             } else {
                 AnimatedGeminiSparkle(
                     state: coordinator.state,
                     audioLevel: effectiveAudioLevel,
-                    size: 24
+                    size: starSize
                 )
                 .frame(width: Self.compactSize.width, height: Self.compactSize.height)
             }
@@ -386,7 +387,8 @@ public struct KiteCursorStarView: View {
             text: bodyText,
             width: width,
             pointsRight: pointsRight,
-            showWaveform: coordinator.isSpeakingReply || coordinator.outputAudioLevel > 0.08 || coordinator.isDictating || isListening
+            showWaveform: coordinator.isSpeakingReply || coordinator.outputAudioLevel > 0.08 || coordinator.isDictating || isListening,
+            colorSpeed: coordinator.settings.bubbleColorSpeed
         )
     }
 }
@@ -445,16 +447,18 @@ private struct ShiningCursorBubble: View {
     let width: CGFloat
     let pointsRight: Bool
     let showWaveform: Bool
+    let colorSpeed: Double
 
     @State private var appeared = false
     @State private var displayedText = ""
     @State private var revealTask: Task<Void, Never>?
 
     var body: some View {
-        // Serene, slow ~14s color drift across Google's 4 brand colors
+        // Serene, slow color drift across Google's 4 brand colors (speed customizable in Settings)
         TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let slowPhase = t * 0.22
+            let clampedSpeed = min(max(colorSpeed, 0.4), 2.0)
+            let slowPhase = t * 0.22 * clampedSpeed
             let wave1 = sin(slowPhase) * 0.16
             let wave2 = cos(slowPhase * 0.78) * 0.16
 

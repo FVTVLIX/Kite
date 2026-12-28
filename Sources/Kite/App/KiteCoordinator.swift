@@ -87,6 +87,9 @@ public final class KiteCoordinator: ObservableObject {
     @Published public var activeWalkthroughSteps: [WalkthroughStep] = []
     @Published public var currentWalkthroughIndex: Int = 0
 
+    // Milestone 6: In-App GitHub Release Update Checker
+    @Published public var updateStatus: UpdateCheckStatus = .idle
+
     // Permissions status (refreshed on open / demand)
     @Published public var hasScreenPermission: Bool = false
     @Published public var hasAccessibilityPermission: Bool = false
@@ -127,6 +130,7 @@ public final class KiteCoordinator: ObservableObject {
 
     public let authManager = GoogleAuthManager()
     public let memoryStore = MemoryAndWorkflowStore()
+    public let updateChecker = ReleaseUpdateChecker()
     public let screenService = ScreenContextService()
     public let inputExecutor = DesktopInputExecutor()
     public let audioEngine = LiveAudioEngine()
@@ -586,6 +590,12 @@ public final class KiteCoordinator: ObservableObject {
         hasAccessibilityPermission = DesktopInputExecutor.hasAccessibilityPermission()
         hasMicrophonePermission = LiveAudioEngine.hasMicrophonePermission()
         hasSpeechPermission = DictationEngine.hasSpeechPermission()
+    }
+
+    public func checkForUpdates() async {
+        updateStatus = .checking
+        let result = await updateChecker.checkForUpdates()
+        updateStatus = result
     }
 
     // MARK: - Live Speech-to-Text Dictation into the Prompt Bar

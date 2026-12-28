@@ -114,7 +114,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var speakResponsesAloud: Bool = false
     public var hudAutoHideSeconds: Double = 12.0
     public var bubbleAutoHideSeconds: Double = 6.0
+    public var starSize: Double = 24.0
+    public var bubbleColorSpeed: Double = 1.0
     public var enableLocalMemory: Bool = true
+    public var hasCompletedOnboarding: Bool = false
 
     public var redactedBundleIDs: [String] = [
         "com.1password.1password",
@@ -151,7 +154,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         speakResponsesAloud = try c.decodeIfPresent(Bool.self, forKey: .speakResponsesAloud) ?? defaults.speakResponsesAloud
         hudAutoHideSeconds = try c.decodeIfPresent(Double.self, forKey: .hudAutoHideSeconds) ?? defaults.hudAutoHideSeconds
         bubbleAutoHideSeconds = try c.decodeIfPresent(Double.self, forKey: .bubbleAutoHideSeconds) ?? defaults.bubbleAutoHideSeconds
+        starSize = try c.decodeIfPresent(Double.self, forKey: .starSize) ?? defaults.starSize
+        bubbleColorSpeed = try c.decodeIfPresent(Double.self, forKey: .bubbleColorSpeed) ?? defaults.bubbleColorSpeed
         enableLocalMemory = try c.decodeIfPresent(Bool.self, forKey: .enableLocalMemory) ?? defaults.enableLocalMemory
+        hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? defaults.hasCompletedOnboarding
         redactedBundleIDs = try c.decodeIfPresent([String].self, forKey: .redactedBundleIDs) ?? defaults.redactedBundleIDs
     }
 

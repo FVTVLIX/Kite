@@ -5,6 +5,7 @@ public struct SettingsView: View {
     @ObservedObject public var coordinator: KiteCoordinator
     public var onContinueToKite: (() -> Void)?
     public var onRelaunchApp: (() -> Void)?
+    public var onOpenOnboarding: (() -> Void)?
 
     @State private var apiKeyDraft: String = ""
     @State private var revealAPIKey: Bool = false
@@ -29,11 +30,13 @@ public struct SettingsView: View {
     public init(
         coordinator: KiteCoordinator,
         onContinueToKite: (() -> Void)? = nil,
-        onRelaunchApp: (() -> Void)? = nil
+        onRelaunchApp: (() -> Void)? = nil,
+        onOpenOnboarding: (() -> Void)? = nil
     ) {
         self.coordinator = coordinator
         self.onContinueToKite = onContinueToKite
         self.onRelaunchApp = onRelaunchApp
+        self.onOpenOnboarding = onOpenOnboarding
     }
 
     public var body: some View {
@@ -357,6 +360,16 @@ public struct SettingsView: View {
                                 in: 3...20,
                                 step: 1
                             )
+                            HStack {
+                                Text("Cursor Star Size: \(Int(coordinator.settings.starSize))pt")
+                                    .frame(width: 175, alignment: .leading)
+                                Slider(value: $coordinator.settings.starSize, in: 18...34, step: 1)
+                            }
+                            HStack {
+                                Text("Bubble Color Flow Speed: \(String(format: "%.1f×", coordinator.settings.bubbleColorSpeed))")
+                                    .frame(width: 175, alignment: .leading)
+                                Slider(value: $coordinator.settings.bubbleColorSpeed, in: 0.5...2.0, step: 0.1)
+                            }
                         }
                         .padding(8)
                     }
@@ -519,6 +532,49 @@ public struct SettingsView: View {
                         }
                         .padding(8)
                     }
+
+                    // 7. Updates & Onboarding (Milestone 6)
+                    GroupBox("Updates & Welcome Guide") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Kite v\(ReleaseUpdateChecker.currentAppVersion)")
+                                        .font(.subheadline.weight(.semibold))
+                                    updateStatusLabel
+                                }
+                                Spacer()
+                                if let onOpenOnboarding {
+                                    Button("Welcome Guide") {
+                                        onOpenOnboarding()
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                                Button("Check for Updates") {
+                                    Task { await coordinator.checkForUpdates() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(coordinator.updateStatus == .checking)
+                            }
+
+                            if case .updateAvailable(let info) = coordinator.updateStatus {
+                                HStack(spacing: 8) {
+                                    if let dmg = info.dmgDownloadURL {
+                                        Button("Download \(info.tagName) (.dmg)") {
+                                            NSWorkspace.shared.open(dmg)
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                    }
+                                    Button("View Release Notes") {
+                                        NSWorkspace.shared.open(info.releaseURL)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                        .padding(8)
+                    }
                 }
                 .padding(20)
             }
@@ -662,6 +718,32 @@ public struct SettingsView: View {
     private func openPrivacyPane(_ pane: String) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusLabel: some View {
+        switch coordinator.updateStatus {
+        case .idle:
+            Text("Checks GitHub Releases (FVTVLIX/Kite) on demand.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .checking:
+            Text("Checking GitHub Releases…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .upToDate(let current):
+            Label("You're up to date (v\(current)).", systemImage: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.green)
+        case .updateAvailable(let info):
+            Label("Update available: \(info.title)", systemImage: "arrow.down.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.blue)
+        case .failed(let msg):
+            Label("Update check failed: \(msg)", systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
         }
     }
 
