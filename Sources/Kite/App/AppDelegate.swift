@@ -1,0 +1,311 @@
+import AppKit
+import SwiftUI
+import Combine
+
+@MainActor
+public final class AppDelegate: NSObject, NSApplicationDelegate {
+    public let coordinator = KiteCoordinator()
+    private var statusItem: NSStatusItem?
+    private var overlayController: OverlayWindowController?
+    private var settingsWindow: NSWindow?
+    private let hotkeyManager = GlobalHotkeyManager()
+    private var cancellables = Set<AnyCancellable>()
+
+    public func applicationDidFinishLaunching(_ notification: Notification) {
+        // Ensure only a single instance runs so hotkeys and permission dialogs never conflict
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+            if let existing = others.first {
+                existing.activate(options: [.activateAllWindows])
+                NSApp.terminate(nil)
+                return
+            }
+        }
+
+        // Menu bar accessory app (no Dock icon clutter unless Settings is open)
+        NSApp.setActivationPolicy(.accessory)
+
+        setupMainMenu()
+        setupMenuBar()
+        setupOverlay()
+        setupHotkeys()
+        bindCoordinator()
+
+        overlayController?.setStarVisible(coordinator.isStarVisible)
+        overlayController?.setLauncherVisible(coordinator.settings.showFloatingLauncherButton)
+
+        // If no Google credentials are configured yet, open Settings on first launch
+        if !coordinator.authManager.hasValidConfiguration(for: coordinator.settings) {
+            openSettings()
+        } else {
+            // Brief celebratory summon on launch so the user sees the Sparkle ready
+            coordinator.summon()
+        }
+    }
+
+    public func applicationWillTerminate(_ notification: Notification) {
+        hotkeyManager.unregister()
+        coordinator.dismiss()
+    }
+
+    // MARK: - Main Menu (enables Cmd+C/V/X/A/Z in Settings & floating HUD text fields)
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit Kite", action: #selector(quitApp), keyEquivalent: "q")
+        for item in appMenu.items { item.target = self }
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    // MARK: - Menu Bar
+
+    private func setupMenuBar() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+            button.image = Self.makeMenuBarSparkleIcon()
+            button.image?.isTemplate = true
+            button.toolTip = "Kite (⌥Space)"
+        }
+
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Show / Hide Notch Prompt (⌥Space)", action: #selector(toggleSummon), keyEquivalent: "")
+        menu.addItem(withTitle: "Show / Hide Cursor Star", action: #selector(toggleStarVisibility), keyEquivalent: "")
+        menu.addItem(withTitle: "Dictate Question (⌥D)", action: #selector(toggleDictation), keyEquivalent: "")
+        menu.addItem(withTitle: "Select Screen Region to Ask (⌥S)", action: #selector(selectRegion), keyEquivalent: "")
+        menu.addItem(withTitle: "Toggle Gemini Live Voice", action: #selector(toggleLiveVoice), keyEquivalent: "")
+        menu.addItem(withTitle: "Demo Kite Glide Animation", action: #selector(demoAnimation), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Clear On-Screen Annotations", action: #selector(clearAnnotations), keyEquivalent: "")
+        menu.addItem(withTitle: "Emergency Stop (⌥Esc)", action: #selector(emergencyStop), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Settings & Permissions…", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit Kite", action: #selector(quitApp), keyEquivalent: "q")
+
+        for menuItem in menu.items {
+            menuItem.target = self
+        }
+        item.menu = menu
+        self.statusItem = item
+    }
+
+    private func setupOverlay() {
+        overlayController = OverlayWindowController(
+            coordinator: coordinator,
+            onOpenSettings: { [weak self] in
+                self?.openSettings()
+            }
+        )
+    }
+
+    private func setupHotkeys() {
+        hotkeyManager.onSummonToggle = { [weak self] in
+            self?.coordinator.toggleSummon()
+        }
+        hotkeyManager.onEmergencyAbort = { [weak self] in
+            self?.coordinator.emergencyStop()
+        }
+        hotkeyManager.onRegionSelect = { [weak self] in
+            self?.coordinator.beginRegionSelect()
+        }
+        hotkeyManager.onDictateToggle = { [weak self] in
+            self?.coordinator.toggleDictation()
+        }
+        hotkeyManager.register()
+    }
+
+    private func bindCoordinator() {
+        coordinator.$isStarVisible
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] visible in
+                self?.overlayController?.setStarVisible(visible)
+            }
+            .store(in: &cancellables)
+
+        coordinator.$isSummoned
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] summoned in
+                if summoned {
+                    self?.overlayController?.show()
+                } else {
+                    self?.overlayController?.hide()
+                }
+            }
+            .store(in: &cancellables)
+
+        coordinator.$isSelectingRegion
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] selecting in
+                self?.overlayController?.setRegionSelectActive(selecting)
+            }
+            .store(in: &cancellables)
+
+        coordinator.$settings
+            .map(\.showFloatingLauncherButton)
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] visible in
+                self?.overlayController?.setLauncherVisible(visible)
+            }
+            .store(in: &cancellables)
+    }
+
+    // MARK: - Actions
+
+    @objc private func toggleSummon() {
+        coordinator.toggleSummon()
+    }
+
+    @objc private func toggleStarVisibility() {
+        coordinator.toggleStarVisibility()
+    }
+
+    @objc private func selectRegion() {
+        coordinator.beginRegionSelect()
+    }
+
+    @objc private func toggleDictation() {
+        coordinator.toggleDictation()
+    }
+
+    @objc private func toggleLiveVoice() {
+        if !coordinator.isSummoned {
+            coordinator.summon()
+        }
+        coordinator.toggleLiveSession()
+    }
+
+    @objc private func demoAnimation() {
+        if !coordinator.isSummoned {
+            coordinator.summon()
+        }
+        Task {
+            coordinator.state = .acting(intent: "Gliding to target…")
+            await coordinator.glideCompanion(to: NormalizedPoint(x: 320, y: 280), duration: 0.45)
+            coordinator.spawnClickRipple(at: NormalizedPoint(x: 320, y: 280))
+            coordinator.annotations.append(
+                OverlayAnnotation(
+                    kind: .box,
+                    rect: NormalizedRect(x: 260, y: 245, width: 120, height: 70),
+                    label: "Gemini Sparkle Callout"
+                )
+            )
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            coordinator.annotations.append(
+                OverlayAnnotation(
+                    kind: .arrow,
+                    startPoint: NormalizedPoint(x: 560, y: 380),
+                    endPoint: NormalizedPoint(x: 390, y: 290),
+                    label: "Look here!"
+                )
+            )
+            await coordinator.glideCompanion(to: NormalizedPoint(x: 590, y: 370), duration: 0.4)
+            coordinator.state = .guiding("Kite demo ready! Press ⌥Space anytime.")
+        }
+    }
+
+    @objc private func clearAnnotations() {
+        coordinator.clearAnnotations()
+    }
+
+    @objc private func emergencyStop() {
+        coordinator.emergencyStop()
+    }
+
+    @objc public func openSettings() {
+        if settingsWindow == nil {
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 600, height: 700),
+                styleMask: [.titled, .closable, .miniaturizable],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = "Kite Settings"
+            win.center()
+            win.isReleasedWhenClosed = false
+            win.contentView = NSHostingView(
+                rootView: SettingsView(
+                    coordinator: coordinator,
+                    onContinueToKite: { [weak self] in
+                        self?.settingsWindow?.orderOut(nil)
+                        self?.coordinator.summon()
+                    },
+                    onRelaunchApp: { [weak self] in
+                        self?.relaunchApp()
+                    }
+                )
+            )
+            self.settingsWindow = win
+        }
+
+        coordinator.refreshPermissions()
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func relaunchApp() {
+        let bundlePath = Bundle.main.bundlePath
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = ["-c", "sleep 0.4; open -n \"$1\"", "_", bundlePath]
+        try? task.run()
+        NSApp.terminate(nil)
+    }
+
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
+    }
+
+    // MARK: - Official 4-Point Google Gemini Menu Bar Icon (Cubic Bezier)
+
+    private static func makeMenuBarSparkleIcon() -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: false) { rect in
+            let cx = rect.midX
+            let cy = rect.midY
+            let r: CGFloat = 7.0
+            let h: CGFloat = r * 0.50
+
+            let path = NSBezierPath()
+            path.move(to: NSPoint(x: cx, y: cy + r))
+            path.curve(to: NSPoint(x: cx + r, y: cy), controlPoint1: NSPoint(x: cx, y: cy + h), controlPoint2: NSPoint(x: cx + h, y: cy))
+            path.curve(to: NSPoint(x: cx, y: cy - r), controlPoint1: NSPoint(x: cx + h, y: cy), controlPoint2: NSPoint(x: cx, y: cy - h))
+            path.curve(to: NSPoint(x: cx - r, y: cy), controlPoint1: NSPoint(x: cx, y: cy - h), controlPoint2: NSPoint(x: cx - h, y: cy))
+            path.curve(to: NSPoint(x: cx, y: cy + r), controlPoint1: NSPoint(x: cx - h, y: cy), controlPoint2: NSPoint(x: cx, y: cy + h))
+            path.close()
+            path.lineJoinStyle = .round
+            path.lineWidth = 1.2
+            NSColor.labelColor.setFill()
+            NSColor.labelColor.setStroke()
+            path.fill()
+            path.stroke()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}

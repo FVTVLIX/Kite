@@ -1,0 +1,418 @@
+import Foundation
+import CoreGraphics
+
+// MARK: - Companion State
+
+public enum CompanionState: Equatable, Sendable {
+    case dormant
+    case summoned
+    case listening
+    case thinking(String)
+    case acting(intent: String)
+    case guiding(String)
+    case confirming(ActionConfirmation)
+    case error(String)
+
+    public var statusLabel: String {
+        switch self {
+        case .dormant:
+            return "Ready"
+        case .summoned:
+            return "Kite ready"
+        case .listening:
+            return "Listening…"
+        case .thinking(let detail):
+            return detail.isEmpty ? "Thinking…" : detail
+        case .acting(let intent):
+            return intent
+        case .guiding(let note):
+            return note
+        case .confirming(let confirmation):
+            return "Confirm: \(confirmation.summary)"
+        case .error(let message):
+            return message
+        }
+    }
+
+    public var isActive: Bool {
+        if case .dormant = self { return false }
+        return true
+    }
+}
+
+// MARK: - Interaction Modes
+
+public enum KiteMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case auto = "Smart Auto"
+    case guide = "Ask & Highlight"
+    case computerUse = "Automate"
+    case liveVoice = "Live Voice"
+
+    public var id: String { rawValue }
+
+    public var subtitle: String {
+        switch self {
+        case .auto:
+            return "Answers questions, writes/inserts text, opens apps & automates automatically"
+        case .guide:
+            return "Focused screen context & single-area highlight without clicking"
+        case .computerUse:
+            return "Multi-step desktop automation with safety confirmations"
+        case .liveVoice:
+            return "Continuous two-way voice + screen stream via Gemini Live API"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .auto: return "sparkles"
+        case .guide: return "eye"
+        case .computerUse: return "cursorarrow.click.2"
+        case .liveVoice: return "waveform"
+        }
+    }
+}
+
+// MARK: - Google Authentication Mode
+
+public enum GoogleAuthMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case apiKey = "Gemini API Key (AI Studio)"
+    case vertexOAuth = "Google Cloud / Vertex AI (OAuth)"
+
+    public var id: String { rawValue }
+}
+
+public enum ComputerUseAPIMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case structuredTools = "Gemini Function Tools (Recommended)"
+    case nativeComputerUse = "Native computer_use Tool"
+
+    public var id: String { rawValue }
+}
+
+public struct AppSettings: Codable, Equatable, Sendable {
+    public var authMode: GoogleAuthMode = .apiKey
+    public var vertexProjectID: String = ""
+    public var vertexLocation: String = "us-central1"
+
+    public var liveModel: String = "gemini-live-1"
+    public var actionModel: String = "gemini-2.5-flash"
+    public var computerUseAPIMode: ComputerUseAPIMode = .structuredTools
+    public var voiceName: String = "Aoede"
+
+    public var defaultMode: KiteMode = .auto
+    public var maxAgentSteps: Int = 15
+    public var requireConfirmationForSensitiveActions: Bool = true
+    public var blackoutSensitiveApps: Bool = true
+    public var liveFramesPerSecond: Double = 1.0
+
+    // Cursor Companion & Top Notch HUD settings
+    public var showFloatingLauncherButton: Bool = false
+    public var followCursorWhenActive: Bool = true
+    public var showCursorSpeechBubble: Bool = true
+    public var summonHUDNearCursor: Bool = false
+    public var enableCursorShakeSummon: Bool = true
+    public var speakResponsesAloud: Bool = false
+    public var hudAutoHideSeconds: Double = 12.0
+    public var bubbleAutoHideSeconds: Double = 6.0
+
+    public var redactedBundleIDs: [String] = [
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.bitwarden.desktop",
+        "com.apple.Passwords",
+        "com.apple.keychainaccess",
+        "com.dashlane.Dashlane",
+        "org.keepassxc.keepassxc"
+    ]
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = AppSettings()
+        authMode = try c.decodeIfPresent(GoogleAuthMode.self, forKey: .authMode) ?? defaults.authMode
+        vertexProjectID = try c.decodeIfPresent(String.self, forKey: .vertexProjectID) ?? defaults.vertexProjectID
+        vertexLocation = try c.decodeIfPresent(String.self, forKey: .vertexLocation) ?? defaults.vertexLocation
+        liveModel = try c.decodeIfPresent(String.self, forKey: .liveModel) ?? defaults.liveModel
+        actionModel = try c.decodeIfPresent(String.self, forKey: .actionModel) ?? defaults.actionModel
+        computerUseAPIMode = try c.decodeIfPresent(ComputerUseAPIMode.self, forKey: .computerUseAPIMode) ?? defaults.computerUseAPIMode
+        voiceName = try c.decodeIfPresent(String.self, forKey: .voiceName) ?? defaults.voiceName
+        defaultMode = (try? c.decodeIfPresent(KiteMode.self, forKey: .defaultMode)) ?? defaults.defaultMode
+        maxAgentSteps = try c.decodeIfPresent(Int.self, forKey: .maxAgentSteps) ?? defaults.maxAgentSteps
+        requireConfirmationForSensitiveActions = try c.decodeIfPresent(Bool.self, forKey: .requireConfirmationForSensitiveActions) ?? defaults.requireConfirmationForSensitiveActions
+        blackoutSensitiveApps = try c.decodeIfPresent(Bool.self, forKey: .blackoutSensitiveApps) ?? defaults.blackoutSensitiveApps
+        liveFramesPerSecond = try c.decodeIfPresent(Double.self, forKey: .liveFramesPerSecond) ?? defaults.liveFramesPerSecond
+        showFloatingLauncherButton = try c.decodeIfPresent(Bool.self, forKey: .showFloatingLauncherButton) ?? defaults.showFloatingLauncherButton
+        followCursorWhenActive = try c.decodeIfPresent(Bool.self, forKey: .followCursorWhenActive) ?? defaults.followCursorWhenActive
+        showCursorSpeechBubble = try c.decodeIfPresent(Bool.self, forKey: .showCursorSpeechBubble) ?? defaults.showCursorSpeechBubble
+        summonHUDNearCursor = try c.decodeIfPresent(Bool.self, forKey: .summonHUDNearCursor) ?? defaults.summonHUDNearCursor
+        enableCursorShakeSummon = try c.decodeIfPresent(Bool.self, forKey: .enableCursorShakeSummon) ?? defaults.enableCursorShakeSummon
+        speakResponsesAloud = try c.decodeIfPresent(Bool.self, forKey: .speakResponsesAloud) ?? defaults.speakResponsesAloud
+        hudAutoHideSeconds = try c.decodeIfPresent(Double.self, forKey: .hudAutoHideSeconds) ?? defaults.hudAutoHideSeconds
+        bubbleAutoHideSeconds = try c.decodeIfPresent(Double.self, forKey: .bubbleAutoHideSeconds) ?? defaults.bubbleAutoHideSeconds
+        redactedBundleIDs = try c.decodeIfPresent([String].self, forKey: .redactedBundleIDs) ?? defaults.redactedBundleIDs
+    }
+
+    public static let availableVoices = ["Aoede", "Puck", "Kore", "Charon", "Fenrir", "Zephyr"]
+    public static let suggestedLiveModels = [
+        "gemini-live-1",
+        "gemini-live-duplex-1",
+        "gemini-2.5-flash-native-audio-preview-09-2025"
+    ]
+    public static let suggestedActionModels = [
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.5-computer-use-preview-10-2025",
+        "gemini-4-hydrogen"
+    ]
+}
+
+// MARK: - Normalized Coordinates (0...1000)
+
+public struct NormalizedPoint: Codable, Equatable, Sendable {
+    public var x: Double // 0...1000 (left -> right)
+    public var y: Double // 0...1000 (top -> bottom)
+
+    public init(x: Double, y: Double) {
+        self.x = min(max(x, 0), 1000)
+        self.y = min(max(y, 0), 1000)
+    }
+}
+
+public struct NormalizedRect: Codable, Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = min(max(x, 0), 1000)
+        self.y = min(max(y, 0), 1000)
+        self.width = min(max(width, 0), 1000 - self.x)
+        self.height = min(max(height, 0), 1000 - self.y)
+    }
+
+    public init(ymin: Double, xmin: Double, ymax: Double, xmax: Double) {
+        self.init(x: xmin, y: ymin, width: max(0, xmax - xmin), height: max(0, ymax - ymin))
+    }
+
+    public var center: NormalizedPoint {
+        NormalizedPoint(x: x + width / 2.0, y: y + height / 2.0)
+    }
+}
+
+// MARK: - On-Screen Annotations
+
+public enum AnnotationKind: String, Codable, Equatable, Sendable {
+    case box
+    case circle
+    case arrow
+    case badge
+    case clickRipple
+}
+
+public struct OverlayAnnotation: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let kind: AnnotationKind
+    public let rect: NormalizedRect?
+    public let startPoint: NormalizedPoint?
+    public let endPoint: NormalizedPoint?
+    public let label: String?
+    public let accentHex: String
+    public let createdAt: Date
+    public let duration: TimeInterval? // nil = persistent until cleared
+
+    public init(
+        id: UUID = UUID(),
+        kind: AnnotationKind,
+        rect: NormalizedRect? = nil,
+        startPoint: NormalizedPoint? = nil,
+        endPoint: NormalizedPoint? = nil,
+        label: String? = nil,
+        accentHex: String = "#4285F4",
+        createdAt: Date = Date(),
+        duration: TimeInterval? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.rect = rect
+        self.startPoint = startPoint
+        self.endPoint = endPoint
+        self.label = label
+        self.accentHex = accentHex
+        self.createdAt = createdAt
+        self.duration = duration
+    }
+}
+
+// MARK: - Desktop Actions & Safety Confirmation
+
+public enum DesktopActionKind: Equatable, Sendable {
+    case click(point: NormalizedPoint)
+    case doubleClick(point: NormalizedPoint)
+    case rightClick(point: NormalizedPoint)
+    case move(point: NormalizedPoint)
+    case drag(from: NormalizedPoint, to: NormalizedPoint)
+    case typeText(text: String, pressEnter: Bool)
+    case pressKey(keys: [String])
+    case scroll(point: NormalizedPoint, deltaX: Int, deltaY: Int)
+    case openApp(name: String)
+    case openURL(url: String)
+    case insertText(text: String)
+    case copyToClipboard(text: String)
+    case createNote(title: String, body: String, folder: String?)
+    case createReminder(title: String, notes: String?, listName: String?)
+    case createCalendarEvent(title: String, startISO: String, endISO: String?, notes: String?)
+    case draftEmail(to: String, subject: String, body: String)
+    case revealInFinder(path: String)
+    case runShortcut(name: String, input: String?)
+    case wait(seconds: Double)
+    case annotateBox(rect: NormalizedRect, label: String?)
+    case annotateArrow(from: NormalizedPoint, to: NormalizedPoint, label: String?)
+    case clearAnnotations
+    case finish(summary: String)
+}
+
+public struct DesktopAction: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let kind: DesktopActionKind
+    public let intent: String
+
+    public init(id: UUID = UUID(), kind: DesktopActionKind, intent: String) {
+        self.id = id
+        self.kind = kind
+        self.intent = intent
+    }
+
+    public var targetPoint: NormalizedPoint? {
+        switch kind {
+        case .click(let p), .doubleClick(let p), .rightClick(let p), .move(let p), .scroll(let p, _, _):
+            return p
+        case .drag(_, let to):
+            return to
+        case .annotateBox(let rect, _):
+            return rect.center
+        case .annotateArrow(_, let to, _):
+            return to
+        case .typeText, .pressKey, .openApp, .openURL, .insertText, .copyToClipboard,
+             .createNote, .createReminder, .createCalendarEvent, .draftEmail, .revealInFinder, .runShortcut,
+             .wait, .clearAnnotations, .finish:
+            return nil
+        }
+    }
+}
+
+public struct ActionConfirmation: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let action: DesktopAction
+    public let reason: String
+    public let summary: String
+
+    public init(id: UUID = UUID(), action: DesktopAction, reason: String, summary: String) {
+        self.id = id
+        self.action = action
+        self.reason = reason
+        self.summary = summary
+    }
+}
+
+// MARK: - Active Desktop Context
+
+public struct ScreenContextSnapshot: Sendable {
+    public let jpegData: Data
+    public let displayBounds: CGRect
+    public let scaleFactor: CGFloat
+    public let activeAppName: String
+    public let activeAppBundleID: String
+    public let activeWindowTitle: String
+    public let focusedElementSummary: String
+    public let selectedText: String
+    public let cursorPoint: NormalizedPoint?
+    public let croppedRegionRect: NormalizedRect?
+    public let uiElements: [AccessibleUIElement]
+    public let elementUnderCursor: AccessibleUIElement?
+    public let redactedWindowCount: Int
+    public let capturedAt: Date
+
+    public init(
+        jpegData: Data,
+        displayBounds: CGRect,
+        scaleFactor: CGFloat,
+        activeAppName: String,
+        activeAppBundleID: String,
+        activeWindowTitle: String,
+        focusedElementSummary: String,
+        selectedText: String = "",
+        cursorPoint: NormalizedPoint? = nil,
+        croppedRegionRect: NormalizedRect? = nil,
+        uiElements: [AccessibleUIElement] = [],
+        elementUnderCursor: AccessibleUIElement? = nil,
+        redactedWindowCount: Int,
+        capturedAt: Date = Date()
+    ) {
+        self.jpegData = jpegData
+        self.displayBounds = displayBounds
+        self.scaleFactor = scaleFactor
+        self.activeAppName = activeAppName
+        self.activeAppBundleID = activeAppBundleID
+        self.activeWindowTitle = activeWindowTitle
+        self.focusedElementSummary = focusedElementSummary
+        self.selectedText = selectedText
+        self.cursorPoint = cursorPoint
+        self.croppedRegionRect = croppedRegionRect
+        self.uiElements = uiElements
+        self.elementUnderCursor = elementUnderCursor
+        self.redactedWindowCount = redactedWindowCount
+        self.capturedAt = capturedAt
+    }
+
+    public var metadataPromptBlock: String {
+        var lines: [String] = [
+            "[Desktop Context]",
+            "Active App: \(activeAppName) (\(activeAppBundleID))",
+            "Window Title: \(activeWindowTitle.isEmpty ? "Unknown" : activeWindowTitle)",
+            "Focused UI Element: \(focusedElementSummary.isEmpty ? "None" : focusedElementSummary)",
+            "Display Logical Size: \(Int(displayBounds.width))x\(Int(displayBounds.height)) (coordinates normalized 0..1000, top-left origin)"
+        ]
+        if let cursorPoint {
+            lines.append("User Cursor Position (pointing here): x=\(Int(cursorPoint.x.rounded())), y=\(Int(cursorPoint.y.rounded()))")
+        }
+        if let crop = croppedRegionRect {
+            lines.append("User Selected Screen Region (normalized box): x=\(Int(crop.x.rounded())), y=\(Int(crop.y.rounded())), width=\(Int(crop.width.rounded())), height=\(Int(crop.height.rounded()))")
+        }
+        if !selectedText.isEmpty {
+            lines.append("Selected Text in Active App: \"\(selectedText.prefix(500))\"")
+        }
+        let axSection = AccessibilityTreeService.formatPromptSection(
+            elements: uiElements,
+            elementUnderCursor: elementUnderCursor
+        )
+        if !axSection.isEmpty {
+            lines.append(axSection)
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+// MARK: - Chat / Activity Log Entry
+
+public struct ActivityEntry: Identifiable, Equatable, Sendable {
+    public enum Role: String, Sendable {
+        case user
+        case gemini
+        case action
+        case system
+    }
+
+    public let id: UUID
+    public let role: Role
+    public let text: String
+    public let timestamp: Date
+
+    public init(id: UUID = UUID(), role: Role, text: String, timestamp: Date = Date()) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.timestamp = timestamp
+    }
+}

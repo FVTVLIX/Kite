@@ -1,0 +1,1259 @@
+import Foundation
+import AppKit
+import SwiftUI
+import os
+
+private let coordLogger = Logger(subsystem: "com.kiteapp.mac", category: "Coordinator")
+
+public struct TrailSample: Identifiable, Equatable {
+    public let id = UUID()
+    public let point: NormalizedPoint
+    public let createdAt: Date
+}
+
+public enum KiteQuickAction: String, CaseIterable, Identifiable {
+    case whatsHere = "What's Here?"
+    case explainThis = "Explain This"
+    case spotIssue = "Spot Issue"
+    case summarize = "Summarize"
+
+    public var id: String { rawValue }
+
+    public var systemImage: String {
+        switch self {
+        case .whatsHere: return "scope"
+        case .explainThis: return "sparkles"
+        case .spotIssue: return "exclamationmark.bubble"
+        case .summarize: return "text.alignleft"
+        }
+    }
+
+    public var prompt: String {
+        switch self {
+        case .whatsHere:
+            return "Look at the single specific element or area right at my cursor position. Highlight just that one area and briefly describe what it is and what's going on."
+        case .explainThis:
+            return "Explain the single specific thing at my cursor (or selection) clearly and concisely, highlighting only that one area."
+        case .spotIssue:
+            return "Check the area around my cursor for any error, warning, or issue. Highlight just that one spot if found and explain what's wrong."
+        case .summarize:
+            return "Summarize the main content in the section I'm looking at concisely."
+        }
+    }
+}
+
+/// Central `@MainActor` orchestrator connecting the animated Gemini Sparkle overlay,
+/// floating Kite HUD, Gemini Live API, Gemini Computer Use loop, ScreenCaptureKit, and CGEvent executor.
+@MainActor
+public final class KiteCoordinator: ObservableObject {
+    // MARK: - Published UI State
+
+    @Published public var isStarVisible: Bool = true
+    @Published public var isSummoned: Bool = false
+    @Published public var mode: KiteMode = .auto
+    @Published public var state: CompanionState = .dormant
+    @Published public var promptText: String = ""
+    @Published public var settings: AppSettings {
+        didSet { persistSettings() }
+    }
+
+    @Published public var companionPosition: NormalizedPoint = NormalizedPoint(x: 860, y: 90)
+    @Published public var pinnedCursorPoint: NormalizedPoint?
+    @Published public var trail: [TrailSample] = []
+    @Published public var annotations: [OverlayAnnotation] = []
+    @Published public var inputAudioLevel: Double = 0
+    @Published public var outputAudioLevel: Double = 0
+    @Published public var isLiveSessionActive: Bool = false
+    @Published public var isDictating: Bool = false
+    @Published public var isLiveScreenShareEnabled: Bool = true
+    @Published public var lastAssistantMessage: String = ""
+    @Published public var cursorBubbleText: String = ""
+    @Published public var liveInputCaption: String = ""
+    @Published public var activeTargetAppName: String = ""
+    @Published public var isSelectingRegion: Bool = false
+    @Published public var selectedRegion: NormalizedRect?
+    @Published public var isSpeakingReply: Bool = false
+    @Published public var activityLog: [ActivityEntry] = []
+    @Published public var pendingConfirmation: ActionConfirmation?
+
+    // Permissions status (refreshed on open / demand)
+    @Published public var hasScreenPermission: Bool = false
+    @Published public var hasAccessibilityPermission: Bool = false
+    @Published public var hasMicrophonePermission: Bool = false
+    @Published public var hasSpeechPermission: Bool = false
+
+    /// Provided by OverlayWindowController so moving the cursor over our own HUD pill
+    /// preserves `pinnedCursorPoint` on the underlying app element the user was pointing at!
+    public var hudScreenRectProvider: (() -> CGRect?)?
+
+    // MARK: - Services
+
+    public let authManager = GoogleAuthManager()
+    public let screenService = ScreenContextService()
+    public let inputExecutor = DesktopInputExecutor()
+    public let audioEngine = LiveAudioEngine()
+    public let liveClient: GeminiLiveClient
+    public let computerUseAgent: GeminiComputerUseAgent
+    private let talkBackEngine = SpeechTalkBackEngine()
+    private let dictationEngine = DictationEngine()
+
+    private var activeTask: Task<Void, Never>?
+    private var hudAutoHideTask: Task<Void, Never>?
+    private var bubbleAutoHideTask: Task<Void, Never>?
+    private var isHUDHovered: Bool = false
+    private var confirmationContinuation: CheckedContinuation<Bool, Never>?
+    private var trailCleanupTimer: Timer?
+    private var cursorFollowTimer: Timer?
+    private var mouseShakeMonitor: Any?
+    private var shakeDetector = CursorShakeDetector()
+    private var isAutopilotGliding: Bool = false
+    private var workspaceObserver: NSObjectProtocol?
+    private var lastExternalApp: NSRunningApplication?
+    private var guideHistory: [String] = []
+    private var lastPromptGoal: String = ""
+    private let settingsKey = "com.kiteapp.settings.v1"
+
+    public init() {
+        let loadedSettings: AppSettings
+        if let data = UserDefaults.standard.data(forKey: "com.kiteapp.settings.v1"),
+           let decoded = try? JSONDecoder().decode(AppSettings.self, from: data) {
+            loadedSettings = decoded
+        } else {
+            loadedSettings = AppSettings()
+        }
+        self.settings = loadedSettings
+        self.mode = loadedSettings.defaultMode
+        self.liveClient = GeminiLiveClient(authManager: authManager)
+        self.computerUseAgent = GeminiComputerUseAgent(authManager: authManager)
+
+        talkBackEngine.onSpeakingChanged = { [weak self] speaking in
+            self?.isSpeakingReply = speaking
+        }
+
+        configureDictationCallbacks()
+        configureLiveCallbacks()
+        observeActiveExternalApp()
+        installMouseShakeMonitor()
+        refreshPermissions()
+        startHousekeepingTimer()
+
+        if let initialCursor = currentCursorNormalizedPoint() {
+            pinnedCursorPoint = initialCursor
+            companionPosition = NormalizedPoint(
+                x: min(max(initialCursor.x + 19, 28), 972),
+                y: min(max(initialCursor.y - 15, 28), 972)
+            )
+        }
+        startCursorFollowTimer()
+    }
+
+    // MARK: - Summon / Dismiss (Top Notch HUD + Always-On Cursor Star)
+
+    public func toggleSummon() {
+        if isSummoned {
+            dismiss()
+        } else {
+            summon()
+        }
+    }
+
+    public func toggleStarVisibility() {
+        isStarVisible.toggle()
+        if isStarVisible {
+            startCursorFollowTimer()
+        } else {
+            stopCursorFollowTimer()
+        }
+    }
+
+    public func summon() {
+        refreshPermissions()
+        cancelAutoHideTimers()
+        isStarVisible = true
+        isSummoned = true
+        state = .summoned
+
+        // Ensure the Gemini Star is positioned right beside the user's cursor
+        let landingPoint = currentCursorNormalizedPoint() ?? NormalizedPoint(x: 520, y: 340)
+        pinnedCursorPoint = landingPoint
+        let target = NormalizedPoint(
+            x: min(max(landingPoint.x + 19, 28), 972),
+            y: min(max(landingPoint.y - 15, 28), 972)
+        )
+        companionPosition = target
+        startCursorFollowTimer()
+        scheduleHUDAutoHide()
+    }
+
+    /// Hides the Top Notch HUD bar while keeping the little Google Star visible on the cursor!
+    public func dismiss() {
+        cancelAutoHideTimers()
+        stopDictation(submit: false)
+        talkBackEngine.stop()
+        stopAllActivity()
+        isSelectingRegion = false
+        selectedRegion = nil
+        cursorBubbleText = ""
+        liveInputCaption = ""
+        annotations.removeAll()
+        trail.removeAll()
+        state = isStarVisible ? .summoned : .dormant
+        isSummoned = false
+    }
+
+    public func dismissBubbleAndHighlights() {
+        bubbleAutoHideTask?.cancel()
+        bubbleAutoHideTask = nil
+        cursorBubbleText = ""
+        annotations.removeAll()
+        selectedRegion = nil
+        if isSummoned && !isLiveSessionActive && !isDictating {
+            state = .summoned
+        }
+    }
+
+    public func setHUDHovered(_ hovered: Bool) {
+        isHUDHovered = hovered
+        if hovered {
+            hudAutoHideTask?.cancel()
+        } else {
+            scheduleHUDAutoHide()
+        }
+    }
+
+    public func noteHUDInteraction() {
+        scheduleHUDAutoHide()
+    }
+
+    /// Auto-hides the floating cursor speech bubble cleanly after a task/response finishes!
+    public func scheduleBubbleAutoHide(for text: String, isQuickActionCompletion: Bool = false) {
+        bubbleAutoHideTask?.cancel()
+        let baseSeconds = max(2.5, settings.bubbleAutoHideSeconds)
+        let computedDelay: Double
+        if isQuickActionCompletion {
+            computedDelay = min(baseSeconds, 3.8)
+        } else {
+            // Give slightly longer for multi-sentence explanations (~4s..9s)
+            let wordCount = text.split(separator: " ").count
+            let readingTime = max(baseSeconds, min(10.0, Double(wordCount) * 0.22 + 2.5))
+            computedDelay = readingTime
+        }
+
+        bubbleAutoHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(computedDelay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            // Don't hide if user started a new task/dictation/live call
+            if self.isDictating || self.isLiveSessionActive || self.isSpeakingReply {
+                return
+            }
+            if case .thinking = self.state { return }
+            if case .acting = self.state { return }
+            if case .confirming = self.state { return }
+
+            self.cursorBubbleText = ""
+            if case .guiding = self.state {
+                self.state = .summoned
+            }
+            self.scheduleHUDAutoHide()
+        }
+    }
+
+    /// Auto-hides the Top-Notch HUD capsule after inactivity when idle.
+    public func scheduleHUDAutoHide() {
+        hudAutoHideTask?.cancel()
+        guard isSummoned, settings.hudAutoHideSeconds > 0 else { return }
+        let delay = max(4.0, settings.hudAutoHideSeconds)
+        hudAutoHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            guard self.isSummoned,
+                  !self.isHUDHovered,
+                  !self.isDictating,
+                  !self.isLiveSessionActive,
+                  !self.isSelectingRegion,
+                  !self.isSpeakingReply,
+                  self.pendingConfirmation == nil,
+                  self.promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return
+            }
+            if case .thinking = self.state { return }
+            if case .acting = self.state { return }
+            self.dismiss()
+        }
+    }
+
+    private func cancelAutoHideTimers() {
+        hudAutoHideTask?.cancel()
+        hudAutoHideTask = nil
+        bubbleAutoHideTask?.cancel()
+        bubbleAutoHideTask = nil
+    }
+
+    public func emergencyStop() {
+        stopDictation(submit: false)
+        talkBackEngine.stop()
+        stopAllActivity()
+        appendLog(.system, "Stopped by user (Kill Switch).")
+        if isSummoned {
+            state = .summoned
+        }
+    }
+
+    public func clearAnnotations() {
+        annotations.removeAll()
+        selectedRegion = nil
+        if case .guiding = state {
+            state = .summoned
+        }
+    }
+
+    public func dismissResponseCard() {
+        talkBackEngine.stop()
+        lastAssistantMessage = ""
+        cursorBubbleText = ""
+        if case .guiding = state, annotations.isEmpty {
+            state = .summoned
+        }
+    }
+
+    public func resetGuideConversation() {
+        talkBackEngine.stop()
+        guideHistory.removeAll()
+        lastAssistantMessage = ""
+        cursorBubbleText = ""
+        selectedRegion = nil
+        annotations.removeAll()
+        if isSummoned && !isLiveSessionActive {
+            state = .summoned
+        }
+    }
+
+    public func toggleSpeakCurrentResponse() {
+        if talkBackEngine.isSpeaking {
+            talkBackEngine.stop()
+        } else if !lastAssistantMessage.isEmpty {
+            talkBackEngine.speak(lastAssistantMessage)
+        }
+    }
+
+    public func beginRegionSelect() {
+        if !isSummoned {
+            summon()
+        }
+        isSelectingRegion = true
+        state = .guiding("Drag to select any area on screen (Esc to cancel)")
+    }
+
+    public func completeRegionSelect(_ rect: NormalizedRect) {
+        isSelectingRegion = false
+        selectedRegion = rect
+        annotations.removeAll()
+        annotations.append(OverlayAnnotation(kind: .box, rect: rect, label: "Selected Region"))
+        state = .summoned
+        let goal = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if goal.isEmpty {
+            // Instantly inspect the selected region like Circle-to-Search / Chromebook Magic Pointer!
+            selectMode(.guide)
+            runGuideTask(goal: "Explain what is inside my selected region concisely and helpfully.")
+        } else {
+            submitPrompt()
+        }
+    }
+
+    public func cancelRegionSelect() {
+        isSelectingRegion = false
+        if isSummoned {
+            state = .summoned
+        }
+    }
+
+    public func insertLastResponseIntoActiveApp() {
+        let text = lastAssistantMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        Task {
+            reactivateExternalAppIfNeeded()
+            try? await Task.sleep(nanoseconds: 140_000_000)
+            let bounds = NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+            _ = try? await inputExecutor.execute(
+                DesktopAction(kind: .insertText(text: text), intent: "Inserting Gemini response"),
+                displayBounds: bounds
+            )
+            appendLog(.action, "Inserted response into \(activeTargetAppName.isEmpty ? "active app" : activeTargetAppName).")
+        }
+    }
+
+    public func escalateLastGoalToAutomation() {
+        let goal = !lastPromptGoal.isEmpty ? lastPromptGoal : promptText
+        guard !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        selectMode(.computerUse)
+        runComputerUseTask(goal: goal)
+    }
+
+    public func selectMode(_ newMode: KiteMode) {
+        if newMode != .liveVoice && isLiveSessionActive {
+            stopLiveSession()
+        }
+        mode = newMode
+    }
+
+    public func runQuickAction(_ quick: KiteQuickAction) {
+        selectMode(.guide)
+        promptText = quick.prompt
+        submitPrompt()
+    }
+
+    public func toggleLiveScreenShare() {
+        isLiveScreenShareEnabled.toggle()
+        guard isLiveSessionActive else { return }
+        if isLiveScreenShareEnabled && ScreenContextService.hasScreenRecordingPermission() {
+            screenService.startLiveFrameStream(settings: settings) { [weak self] snapshot in
+                self?.liveClient.sendScreenFrame(snapshot.jpegData)
+            }
+            appendLog(.system, "Live screen sharing resumed.")
+        } else {
+            screenService.stopLiveFrameStream()
+            appendLog(.system, "Live screen sharing paused (voice only).")
+        }
+    }
+
+    // MARK: - Permissions
+
+    /// Refreshes macOS permission states using strictly non-prompting APIs
+    /// so opening Settings, switching apps, or polling never pops up system dialogs.
+    public func refreshPermissions() {
+        hasScreenPermission = ScreenContextService.hasScreenRecordingPermission()
+        hasAccessibilityPermission = DesktopInputExecutor.hasAccessibilityPermission()
+        hasMicrophonePermission = LiveAudioEngine.hasMicrophonePermission()
+        hasSpeechPermission = DictationEngine.hasSpeechPermission()
+    }
+
+    // MARK: - Live Speech-to-Text Dictation into the Prompt Bar
+
+    public func toggleDictation() {
+        if isDictating {
+            stopDictation(submit: true)
+        } else {
+            Task { await startDictation() }
+        }
+    }
+
+    public func startDictation() async {
+        if !isSummoned {
+            summon()
+        }
+        if isLiveSessionActive {
+            stopLiveSession()
+        }
+        talkBackEngine.stop()
+        if mode == .liveVoice {
+            mode = .guide
+        }
+
+        do {
+            promptText = ""
+            isDictating = true
+            state = .listening
+            try await dictationEngine.start()
+            refreshPermissions()
+        } catch {
+            isDictating = false
+            refreshPermissions()
+            state = .error(error.localizedDescription)
+            appendLog(.system, error.localizedDescription)
+        }
+    }
+
+    public func stopDictation(submit: Bool) {
+        guard isDictating else { return }
+        isDictating = false
+        dictationEngine.stop(submitTranscript: submit)
+        if !submit && isSummoned {
+            state = .summoned
+        }
+    }
+
+    private func configureDictationCallbacks() {
+        dictationEngine.onPartialTranscript = { [weak self] text in
+            self?.promptText = text
+        }
+        dictationEngine.onAudioLevel = { [weak self] level in
+            self?.inputAudioLevel = level
+        }
+        dictationEngine.onFinished = { [weak self] finalText in
+            guard let self else { return }
+            self.isDictating = false
+            self.inputAudioLevel = 0
+            self.promptText = finalText
+            self.submitPrompt()
+        }
+        dictationEngine.onError = { [weak self] error in
+            guard let self else { return }
+            self.isDictating = false
+            self.inputAudioLevel = 0
+            self.state = .error(error.localizedDescription)
+            self.appendLog(.system, "Dictation error: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Primary Command Submission (Guide or Computer Use or Text into Live)
+
+    public func submitPrompt() {
+        if isDictating {
+            dictationEngine.stop(submitTranscript: false)
+            isDictating = false
+            inputAudioLevel = 0
+        }
+        let trimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        promptText = ""
+        appendLog(.user, trimmed)
+
+        // Only route text into Live WebSocket when actually in Live Voice mode!
+        if mode == .liveVoice && isLiveSessionActive {
+            Task {
+                state = .thinking("Sending to Gemini Live…")
+                do {
+                    try await liveClient.sendTextPrompt(trimmed)
+                } catch {
+                    state = .error(error.localizedDescription)
+                }
+            }
+            return
+        }
+
+        // If user switched to Guide or Computer Use while Live was still open, stop Live cleanly
+        if isLiveSessionActive {
+            stopLiveSession()
+        }
+
+        switch mode {
+        case .liveVoice:
+            Task {
+                await startLiveSession()
+                guard isLiveSessionActive else { return }
+                try? await liveClient.sendTextPrompt(trimmed)
+            }
+        case .guide:
+            runGuideTask(goal: trimmed)
+        case .auto:
+            runComputerUseTask(goal: trimmed, effectiveMode: .auto)
+        case .computerUse:
+            runComputerUseTask(goal: trimmed, effectiveMode: .computerUse)
+        }
+    }
+
+    // MARK: - Mode 1: Gemini Live Voice + Continuous Screen Context
+
+    public func toggleLiveSession() {
+        if isLiveSessionActive {
+            stopLiveSession()
+        } else {
+            Task { await startLiveSession() }
+        }
+    }
+
+    public func startLiveSession() async {
+        guard !isLiveSessionActive else { return }
+        guard authManager.hasValidConfiguration(for: settings) else {
+            state = .error("Configure your Gemini API key or Google Cloud Vertex project in Settings.")
+            return
+        }
+
+        if !LiveAudioEngine.hasMicrophonePermission() {
+            let granted = await LiveAudioEngine.requestMicrophonePermission()
+            refreshPermissions()
+            guard granted else {
+                state = .error("Microphone permission is required for Live Voice mode.")
+                return
+            }
+        }
+
+        mode = .liveVoice
+        state = .thinking("Connecting to Gemini Live…")
+
+        do {
+            do {
+                try await liveClient.connect(settings: settings)
+            } catch {
+                // Auto-discover a `bidiGenerateContent`-capable Live model on the user's account and retry once!
+                if settings.authMode == .apiKey,
+                   let models = try? await authManager.fetchAvailableModels(for: settings),
+                   let fallbackModel = models.liveModels.first(where: { $0 != settings.liveModel }) {
+                    appendLog(.system, "Live model '\(settings.liveModel)' unavailable; switching to '\(fallbackModel)'…")
+                    settings.liveModel = fallbackModel
+                    state = .thinking("Connecting (\(fallbackModel))…")
+                    try await liveClient.connect(settings: settings)
+                } else {
+                    throw error
+                }
+            }
+            try audioEngine.start()
+
+            audioEngine.onAudioChunk = { [weak self] chunk in
+                self?.liveClient.sendAudioChunk(chunk)
+            }
+            audioEngine.onInputLevel = { [weak self] level in
+                Task { @MainActor in
+                    self?.inputAudioLevel = Double(level)
+                }
+            }
+            audioEngine.onOutputLevel = { [weak self] level in
+                Task { @MainActor in
+                    self?.outputAudioLevel = Double(level)
+                }
+            }
+
+            if isLiveScreenShareEnabled && ScreenContextService.hasScreenRecordingPermission() {
+                screenService.startLiveFrameStream(settings: settings) { [weak self] snapshot in
+                    self?.liveClient.sendScreenFrame(snapshot.jpegData)
+                }
+            }
+
+            isLiveSessionActive = true
+            state = .listening
+            appendLog(.system, "Connected to Gemini Live (\(settings.liveModel)). Watching screen & listening.")
+        } catch {
+            stopLiveSession()
+            state = .error(error.localizedDescription)
+            appendLog(.system, "Live connection failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func stopLiveSession() {
+        screenService.stopLiveFrameStream()
+        audioEngine.stop()
+        liveClient.disconnect()
+        isLiveSessionActive = false
+        inputAudioLevel = 0
+        outputAudioLevel = 0
+        if isSummoned {
+            state = .summoned
+        }
+    }
+
+    // MARK: - Mode 2: Single-Focus Cursor Guide & Annotate
+
+    /// Enforces a single focused highlight box (never multiple scattered boxes):
+    /// picks the box closest to `target` (the user's pinned cursor point), or the first box if no target.
+    public static func selectSingleFocusedBox(from actions: [DesktopAction], near target: NormalizedPoint?) -> DesktopAction? {
+        let boxes = actions.filter { action in
+            if case .annotateBox = action.kind { return true }
+            return false
+        }
+        guard !boxes.isEmpty else { return nil }
+        guard let target else { return boxes.first }
+        return boxes.min { a, b in
+            let ca = a.targetPoint ?? NormalizedPoint(x: 500, y: 500)
+            let cb = b.targetPoint ?? NormalizedPoint(x: 500, y: 500)
+            return hypot(ca.x - target.x, ca.y - target.y) < hypot(cb.x - target.x, cb.y - target.y)
+        }
+    }
+
+    public func runGuideTask(goal: String) {
+        stopAgentTaskOnly()
+        talkBackEngine.stop()
+        lastPromptGoal = goal
+        let regionToUse = selectedRegion
+        let focusCursor = pinnedCursorPoint ?? currentCursorNormalizedPoint()
+        coordLogger.info("Starting single-focus Guide & Annotate task")
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                self.cursorBubbleText = ""
+                self.state = .thinking("Looking…")
+                let snapshot = try await self.screenService.captureSnapshot(
+                    settings: self.settings,
+                    preferredApp: self.lastExternalApp,
+                    overrideCursorPoint: focusCursor,
+                    highlightRegion: regionToUse
+                )
+                try Task.checkCancellation()
+
+                self.state = .thinking("Thinking…")
+                let output = try await self.computerUseAgent.streamNextActions(
+                    goal: goal,
+                    mode: .guide,
+                    snapshot: snapshot,
+                    history: self.guideHistory,
+                    settings: self.settings,
+                    onTextUpdate: { [weak self] partial in
+                        Task { @MainActor [weak self] in
+                            self?.cursorBubbleText = partial
+                            self?.lastAssistantMessage = partial
+                        }
+                    }
+                )
+
+                try Task.checkCancellation()
+
+                // Strictly keep AT MOST ONE single focused highlight box on screen!
+                self.annotations.removeAll()
+                self.selectedRegion = nil
+
+                var summaryText = output.text
+                for action in output.actions {
+                    if case .finish(let summary) = action.kind, summaryText.isEmpty {
+                        summaryText = summary
+                    }
+                }
+
+                var focusedLabel: String?
+                if let singleBox = Self.selectSingleFocusedBox(from: output.actions, near: focusCursor) {
+                    if case .annotateBox(let rect, let label) = singleBox.kind {
+                        focusedLabel = label
+                        self.annotations = [OverlayAnnotation(kind: .box, rect: rect, label: label)]
+                        let perch = NormalizedPoint(x: min(rect.x + rect.width + 24, 940), y: max(rect.y - 12, 46))
+                        await self.glideCompanion(to: perch, duration: 0.30)
+                    }
+                } else if let region = regionToUse {
+                    self.annotations = [OverlayAnnotation(kind: .box, rect: region, label: "Focused Area")]
+                }
+
+                if summaryText.isEmpty, let focusedLabel, !focusedLabel.isEmpty {
+                    summaryText = focusedLabel
+                }
+                if summaryText.isEmpty {
+                    summaryText = "Analyzed what's at your cursor."
+                }
+
+                self.lastAssistantMessage = summaryText
+                self.cursorBubbleText = summaryText
+                self.appendLog(.gemini, summaryText)
+                self.guideHistory.append("User: \(goal) → Gemini: \(summaryText.prefix(240))")
+                if self.guideHistory.count > 8 {
+                    self.guideHistory.removeFirst(self.guideHistory.count - 8)
+                }
+
+                if self.settings.speakResponsesAloud {
+                    self.talkBackEngine.speak(summaryText)
+                }
+
+                if !self.annotations.isEmpty {
+                    self.state = .guiding(focusedLabel ?? "Focused area")
+                } else {
+                    self.state = .summoned
+                }
+                self.scheduleBubbleAutoHide(for: summaryText, isQuickActionCompletion: false)
+                self.scheduleHUDAutoHide()
+                coordLogger.info("Single-focus Guide & Annotate task finished cleanly")
+            } catch is CancellationError {
+                self.state = .summoned
+            } catch {
+                coordLogger.error("Guide & Annotate failed: \(error.localizedDescription, privacy: .public)")
+                self.state = .error(error.localizedDescription)
+                self.appendLog(.system, error.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: - Mode 3: Smart Auto & Autonomous Computer Use Loop
+
+    public func runComputerUseTask(goal: String, effectiveMode: KiteMode = .computerUse) {
+        stopAgentTaskOnly()
+        talkBackEngine.stop()
+        lastPromptGoal = goal
+        inputExecutor.resetTracking()
+        let focusCursor = pinnedCursorPoint ?? currentCursorNormalizedPoint()
+        let initialRegion = selectedRegion
+        coordLogger.info("Starting \(effectiveMode.rawValue, privacy: .public) task")
+
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            var history: [String] = []
+
+            do {
+                self.cursorBubbleText = ""
+                for step in 1...self.settings.maxAgentSteps {
+                    try Task.checkCancellation()
+
+                    if self.inputExecutor.didUserTakeOverMouse() {
+                        throw DesktopInputError.userInterrupted
+                    }
+
+                    self.state = .thinking(step == 1 ? "Thinking…" : "Step \(step)…")
+                    let snapshot = try await self.screenService.captureSnapshot(
+                        settings: self.settings,
+                        preferredApp: self.lastExternalApp,
+                        overrideCursorPoint: step == 1 ? focusCursor : nil,
+                        highlightRegion: step == 1 ? initialRegion : nil
+                    )
+                    try Task.checkCancellation()
+
+                    let turn = try await self.computerUseAgent.streamNextActions(
+                        goal: goal,
+                        mode: effectiveMode,
+                        snapshot: snapshot,
+                        history: history,
+                        settings: self.settings,
+                        onTextUpdate: { [weak self] partial in
+                            Task { @MainActor [weak self] in
+                                self?.cursorBubbleText = partial
+                                self?.lastAssistantMessage = partial
+                            }
+                        }
+                    )
+
+                    try Task.checkCancellation()
+
+                    if !turn.text.isEmpty {
+                        self.lastAssistantMessage = turn.text
+                        self.cursorBubbleText = turn.text
+                        self.appendLog(.gemini, turn.text)
+                    }
+
+                    // If Gemini answered directly with text and no desktop actions, we're cleanly done!
+                    if turn.actions.isEmpty {
+                        if self.settings.speakResponsesAloud && !turn.text.isEmpty {
+                            self.talkBackEngine.speak(turn.text)
+                        }
+                        self.state = .summoned
+                        self.scheduleBubbleAutoHide(for: turn.text, isQuickActionCompletion: false)
+                        self.scheduleHUDAutoHide()
+                        return
+                    }
+
+                    var didExecuteDesktopAction = false
+
+                    // Enforce at most 1 highlight box even in Smart Auto mode
+                    if let singleBox = Self.selectSingleFocusedBox(from: turn.actions, near: focusCursor),
+                       case .annotateBox(let rect, let label) = singleBox.kind {
+                        self.annotations = [OverlayAnnotation(kind: .box, rect: rect, label: label)]
+                    }
+
+                    for action in turn.actions {
+                        try Task.checkCancellation()
+
+                        if case .finish(let summary) = action.kind {
+                            self.lastAssistantMessage = summary
+                            self.cursorBubbleText = summary
+                            self.appendLog(.gemini, summary)
+                            if self.settings.speakResponsesAloud {
+                                self.talkBackEngine.speak(summary)
+                            }
+                            self.state = self.annotations.isEmpty ? .summoned : .guiding("Focused area")
+                            self.scheduleBubbleAutoHide(for: summary, isQuickActionCompletion: didExecuteDesktopAction)
+                            self.scheduleHUDAutoHide()
+                            return
+                        }
+
+                        if self.isAnnotationOnly(action) {
+                            continue
+                        }
+
+                        // Safety Gate check
+                        if let confirmation = SafetyGate.evaluate(action: action, context: snapshot, settings: self.settings) {
+                            let approved = await self.requestUserConfirmation(confirmation)
+                            if !approved {
+                                self.appendLog(.system, "Blocked action: \(action.intent)")
+                                history.append("User denied: \(action.intent)")
+                                self.state = .summoned
+                                return
+                            }
+                        }
+
+                        // Re-focus the user's target external app before typing, shortcuts, or text insertion
+                        switch action.kind {
+                        case .typeText, .pressKey, .insertText:
+                            self.reactivateExternalAppIfNeeded()
+                            try await Task.sleep(nanoseconds: 140_000_000)
+                        default:
+                            break
+                        }
+
+                        // Glide the Gemini Star to the exact target before clicking!
+                        self.state = .acting(intent: action.intent)
+                        self.appendLog(.action, action.intent)
+
+                        if let target = action.targetPoint {
+                            await self.glideCompanion(to: target, duration: 0.30)
+                            self.spawnClickRipple(at: target)
+                        }
+
+                        let actionResult = try await self.inputExecutor.execute(action, displayBounds: snapshot.displayBounds)
+                        didExecuteDesktopAction = true
+                        history.append("Executed: \(action.intent)")
+
+                        // Instant single-shot native macOS actions complete cleanly without extra loop churn
+                        switch action.kind {
+                        case .openApp, .openURL, .insertText, .copyToClipboard,
+                             .createNote, .createReminder, .createCalendarEvent,
+                             .draftEmail, .revealInFinder, .runShortcut:
+                            if turn.actions.count == 1 {
+                                let msg = !turn.text.isEmpty ? turn.text : (actionResult ?? action.intent)
+                                self.lastAssistantMessage = msg
+                                self.cursorBubbleText = msg
+                                self.appendLog(.gemini, msg)
+                                self.state = .summoned
+                                self.scheduleBubbleAutoHide(for: msg, isQuickActionCompletion: true)
+                                self.scheduleHUDAutoHide()
+                                return
+                            }
+                        default:
+                            break
+                        }
+
+                        try await Task.sleep(nanoseconds: 320_000_000)
+                    }
+
+                    // If this turn only drew a highlight box (no desktop actions), we're done!
+                    if !didExecuteDesktopAction {
+                        if self.settings.speakResponsesAloud && !self.lastAssistantMessage.isEmpty {
+                            self.talkBackEngine.speak(self.lastAssistantMessage)
+                        }
+                        self.state = self.annotations.isEmpty ? .summoned : .guiding("Focused area")
+                        self.scheduleBubbleAutoHide(for: self.lastAssistantMessage, isQuickActionCompletion: false)
+                        self.scheduleHUDAutoHide()
+                        return
+                    }
+                }
+
+                self.appendLog(.system, "Reached max steps (\(self.settings.maxAgentSteps)).")
+                self.state = .summoned
+            } catch is CancellationError {
+                self.state = .summoned
+            } catch {
+                coordLogger.error("Task failed: \(error.localizedDescription, privacy: .public)")
+                self.state = .error(error.localizedDescription)
+                self.appendLog(.system, error.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: - Safety Confirmation Resolution
+
+    public func resolveConfirmation(approved: Bool) {
+        pendingConfirmation = nil
+        confirmationContinuation?.resume(returning: approved)
+        confirmationContinuation = nil
+    }
+
+    private func requestUserConfirmation(_ confirmation: ActionConfirmation) async -> Bool {
+        pendingConfirmation = confirmation
+        state = .confirming(confirmation)
+        if let target = confirmation.action.targetPoint {
+            await glideCompanion(to: target, duration: 0.25)
+        }
+        return await withCheckedContinuation { continuation in
+            self.confirmationContinuation = continuation
+        }
+    }
+
+    // MARK: - Gemini Live Callback Handling
+
+    private func configureLiveCallbacks() {
+        liveClient.onEvent = { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch event {
+                case .setupComplete:
+                    self.state = .listening
+
+                case .audioChunk(let pcm24k):
+                    self.audioEngine.enqueuePlaybackPCM24k(pcm24k)
+
+                case .interrupted:
+                    self.audioEngine.flushPlayback()
+                    self.state = .listening
+
+                case .inputTranscript(let text):
+                    self.liveInputCaption = text
+                    self.appendLog(.user, text)
+
+                case .outputTranscript(let text):
+                    self.lastAssistantMessage = text
+                    self.cursorBubbleText = text
+                    self.appendLog(.gemini, text)
+
+                case .textDelta(let delta):
+                    self.lastAssistantMessage = delta
+                    self.cursorBubbleText = delta
+
+                case .turnComplete:
+                    if self.isLiveSessionActive {
+                        self.state = .listening
+                    }
+
+                case .toolCalls(let calls):
+                    await self.handleLiveToolCalls(calls)
+
+                case .disconnected(let reason):
+                    if self.isLiveSessionActive {
+                        self.stopLiveSession()
+                        if let reason {
+                            self.state = .error("Live disconnected: \(reason)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func handleLiveToolCalls(_ calls: [GeminiLiveToolCall]) async {
+        var responses: [(id: String, name: String, output: [String: Any])] = []
+
+        for call in calls {
+            if call.name == "run_computer_use_task", let goal = call.args["goal"]?.stringValue {
+                runComputerUseTask(goal: goal)
+                responses.append((call.id, call.name, ["status": "started", "goal": goal]))
+                continue
+            }
+
+            guard let action = GeminiComputerUseAgent.parseFunctionCall(name: call.name, args: call.args) else {
+                responses.append((call.id, call.name, ["status": "unsupported_action"]))
+                continue
+            }
+
+            if isAnnotationOnly(action) {
+                await applyAnnotationOrFinish(action)
+                responses.append((call.id, call.name, ["status": "annotated"]))
+            } else {
+                do {
+                    let snapshot = try await screenService.captureSnapshot(settings: settings)
+                    if let confirmation = SafetyGate.evaluate(action: action, context: snapshot, settings: settings) {
+                        let approved = await requestUserConfirmation(confirmation)
+                        if !approved {
+                            responses.append((call.id, call.name, ["status": "denied_by_user"]))
+                            continue
+                        }
+                    }
+                    state = .acting(intent: action.intent)
+                    if let target = action.targetPoint {
+                        await glideCompanion(to: target, duration: 0.28)
+                        spawnClickRipple(at: target)
+                    }
+                    try await inputExecutor.execute(action, displayBounds: snapshot.displayBounds)
+                    responses.append((call.id, call.name, ["status": "executed", "intent": action.intent]))
+                } catch {
+                    responses.append((call.id, call.name, ["status": "error", "message": error.localizedDescription]))
+                }
+            }
+        }
+
+        try? await liveClient.sendToolResponses(responses)
+        if isLiveSessionActive {
+            state = .listening
+        }
+    }
+
+    // MARK: - Companion Flight & Visual Annotations
+
+    public func glideCompanion(to target: NormalizedPoint, duration: Double = 0.34) async {
+        isAutopilotGliding = true
+        defer { isAutopilotGliding = false }
+
+        let start = companionPosition
+        let steps = max(8, Int(duration * 60))
+        let stepNanos = UInt64((duration / Double(steps)) * 1_000_000_000)
+
+        for i in 1...steps {
+            if Task.isCancelled { break }
+            let rawT = Double(i) / Double(steps)
+            // Smooth spring-like ease-out cubic
+            let eased = 1.0 - pow(1.0 - rawT, 3.0)
+            // Subtle arc so the Sparkle glides organically instead of rigidly
+            let arcOffset = sin(rawT * .pi) * -18.0
+            let pt = NormalizedPoint(
+                x: start.x + (target.x - start.x) * eased,
+                y: start.y + (target.y - start.y) * eased + arcOffset
+            )
+            companionPosition = pt
+            try? await Task.sleep(nanoseconds: stepNanos)
+        }
+        companionPosition = target
+    }
+
+    // MARK: - Cursor Follow & Magic Pointer Shake Summon
+
+    private func startCursorFollowTimer() {
+        stopCursorFollowTimer()
+        cursorFollowTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard self.isStarVisible,
+                      self.settings.followCursorWhenActive,
+                      !self.isAutopilotGliding,
+                      !self.isSelectingRegion else {
+                    return
+                }
+                // Keep Star perched by the target while actively automating clicks
+                if case .acting = self.state { return }
+
+                guard let cursor = self.currentCursorNormalizedPoint() else { return }
+
+                // Update `pinnedCursorPoint` whenever the user moves their mouse OUTSIDE our HUD pill,
+                // so moving down into the text field or clicking Dictate keeps Gemini locked on what they pointed at!
+                let mouseAppKit = NSEvent.mouseLocation
+                let isOverHUD = self.hudScreenRectProvider?()?.contains(mouseAppKit) ?? false
+                if !isOverHUD {
+                    self.pinnedCursorPoint = cursor
+                }
+
+                let targetX = min(max(cursor.x + 19, 28), 972)
+                let targetY = min(max(cursor.y - 15, 28), 972)
+                let dx = targetX - self.companionPosition.x
+                let dy = targetY - self.companionPosition.y
+                let dist = hypot(dx, dy)
+                guard dist > 0.6 else { return }
+
+                let factor = 0.22
+                let next = NormalizedPoint(
+                    x: self.companionPosition.x + dx * factor,
+                    y: self.companionPosition.y + dy * factor
+                )
+                self.companionPosition = next
+            }
+        }
+    }
+
+    private func stopCursorFollowTimer() {
+        cursorFollowTimer?.invalidate()
+        cursorFollowTimer = nil
+    }
+
+    private func installMouseShakeMonitor() {
+        mouseShakeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.settings.enableCursorShakeSummon, !self.isSummoned else { return }
+                let loc = NSEvent.mouseLocation
+                let now = ProcessInfo.processInfo.systemUptime
+                if self.shakeDetector.record(x: Double(loc.x), timestamp: now) {
+                    self.summon()
+                }
+            }
+        }
+    }
+
+    public func spawnClickRipple(at point: NormalizedPoint) {
+        let ripple = OverlayAnnotation(
+            kind: .clickRipple,
+            startPoint: point,
+            accentHex: "#4285F4",
+            duration: 0.75
+        )
+        annotations.append(ripple)
+    }
+
+    private func isAnnotationOnly(_ action: DesktopAction) -> Bool {
+        switch action.kind {
+        case .annotateBox, .annotateArrow, .clearAnnotations, .finish:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func applyAnnotationOrFinish(_ action: DesktopAction) async {
+        switch action.kind {
+        case .annotateBox(let rect, let label):
+            annotations.append(OverlayAnnotation(kind: .box, rect: rect, label: label))
+            let perch = NormalizedPoint(x: min(rect.x + rect.width + 24, 950), y: max(rect.y - 16, 40))
+            await glideCompanion(to: perch, duration: 0.34)
+            state = .guiding(label ?? action.intent)
+
+        case .annotateArrow(let from, let to, let label):
+            annotations.append(OverlayAnnotation(kind: .arrow, startPoint: from, endPoint: to, label: label))
+            await glideCompanion(to: from, duration: 0.34)
+            state = .guiding(label ?? action.intent)
+
+        case .clearAnnotations:
+            annotations.removeAll()
+
+        case .finish(let summary):
+            lastAssistantMessage = summary
+            appendLog(.gemini, summary)
+
+        default:
+            break
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func stopAgentTaskOnly() {
+        activeTask?.cancel()
+        activeTask = nil
+        if let continuation = confirmationContinuation {
+            continuation.resume(returning: false)
+            confirmationContinuation = nil
+        }
+        pendingConfirmation = nil
+    }
+
+    private func stopAllActivity() {
+        stopAgentTaskOnly()
+        stopLiveSession()
+    }
+
+    private func appendLog(_ role: ActivityEntry.Role, _ text: String) {
+        activityLog.append(ActivityEntry(role: role, text: text, timestamp: Date()))
+        if activityLog.count > 80 {
+            activityLog.removeFirst(activityLog.count - 80)
+        }
+    }
+
+    private func persistSettings() {
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: settingsKey)
+        }
+    }
+
+    private func currentCursorNormalizedPoint() -> NormalizedPoint? {
+        guard let screen = NSScreen.main else { return nil }
+        let loc = NSEvent.mouseLocation
+        let frame = screen.frame
+        guard frame.width > 0, frame.height > 0 else { return nil }
+        let nx = Double((loc.x - frame.origin.x) / frame.width) * 1000.0
+        // Flip Y from AppKit bottom-left to top-left normalized
+        let ny = Double(1.0 - ((loc.y - frame.origin.y) / frame.height)) * 1000.0
+        return NormalizedPoint(x: nx, y: ny)
+    }
+
+    private func observeActiveExternalApp() {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        if let current = NSWorkspace.shared.frontmostApplication, current.processIdentifier != ownPID {
+            lastExternalApp = current
+            activeTargetAppName = current.localizedName ?? ""
+        }
+        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                    self.lastExternalApp = app
+                    self.activeTargetAppName = app.localizedName ?? ""
+                }
+            }
+        }
+    }
+
+    private func reactivateExternalAppIfNeeded() {
+        guard let app = lastExternalApp, !app.isTerminated else { return }
+        app.activate(options: [])
+    }
+
+    private func startHousekeepingTimer() {
+        trailCleanupTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // Only mutate @Published properties when items actually expire — avoids continuous SwiftUI redraws!
+                let now = Date()
+                if self.trail.contains(where: { now.timeIntervalSince($0.createdAt) > 0.45 }) {
+                    self.trail.removeAll { now.timeIntervalSince($0.createdAt) > 0.45 }
+                }
+                if self.annotations.contains(where: { ann in
+                    guard let dur = ann.duration else { return false }
+                    return now.timeIntervalSince(ann.createdAt) > dur
+                }) {
+                    self.annotations.removeAll { ann in
+                        guard let dur = ann.duration else { return false }
+                        return now.timeIntervalSince(ann.createdAt) > dur
+                    }
+                }
+            }
+        }
+    }
+}

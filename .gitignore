@@ -1,0 +1,36 @@
+# Swift Package Manager & Xcode build outputs
+.build/
+.swiftpm/
+build/
+dist/
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+*.app/
+*.icns
+*.dmg
+*.pkg
+*.zip
+SHA256SUMS.txt
+
+# Secrets, keys, credentials & local env files (NEVER commit)
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.cer
+*.mobileprovision
+*secret*
+*credentials*.json
+gemini_api_key
+
+# macOS & editor clutter
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+*.swp
+*~
+.vscode/
+.idea/

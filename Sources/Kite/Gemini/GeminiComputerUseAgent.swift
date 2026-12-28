@@ -1,0 +1,884 @@
+import Foundation
+import os
+
+private let agentLogger = Logger(subsystem: "com.kiteapp.mac", category: "GeminiAgent")
+
+public enum GeminiAgentError: LocalizedError {
+    case httpError(Int, String)
+    case malformedResponse(String)
+    case cancelled
+
+    public var errorDescription: String? {
+        switch self {
+        case .httpError(let code, let body):
+            return "Gemini API error (\(code)): \(body.prefix(240))"
+        case .malformedResponse(let detail):
+            return "Unexpected Gemini response: \(detail)"
+        case .cancelled:
+            return "Task stopped."
+        }
+    }
+}
+
+public struct GeminiTurnOutput: Sendable {
+    public let text: String
+    public let actions: [DesktopAction]
+    public let rawFunctionCallNames: [String]
+}
+
+/// Strictly-Google Gemini multimodal agent supporting both:
+/// 1) Guide & Annotate mode (screen context + on-screen callouts/arrows)
+/// 2) Autonomous Computer Use & macOS integration loop
+public final class GeminiComputerUseAgent: @unchecked Sendable {
+    private let authManager: GoogleAuthManager
+    private let urlSession: URLSession
+
+    public init(authManager: GoogleAuthManager) {
+        self.authManager = authManager
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 35
+        config.timeoutIntervalForResource = 45
+        self.urlSession = URLSession(configuration: config)
+    }
+
+    // MARK: - Single Turn Request (Used by both Guide Mode and Computer Use Loop)
+
+    public func requestNextActions(
+        goal: String,
+        mode: KiteMode,
+        snapshot: ScreenContextSnapshot,
+        history: [String],
+        settings: AppSettings
+    ) async throws -> GeminiTurnOutput {
+        let credentials = try await authManager.credentials(for: settings)
+        let url = try authManager.generateContentURL(model: settings.actionModel, credentials: credentials)
+        agentLogger.info("Sending \(mode.rawValue, privacy: .public) request to \(settings.actionModel, privacy: .public) (image \(snapshot.jpegData.count) bytes)")
+
+        let body = Self.buildGenerateContentBody(
+            goal: goal,
+            mode: mode,
+            snapshot: snapshot,
+            history: history,
+            apiMode: settings.computerUseAPIMode
+        )
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        for (k, v) in credentials.headers {
+            request.setValue(v, forHTTPHeaderField: k)
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await urlSession.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            let errBody = String(data: data, encoding: .utf8) ?? ""
+            agentLogger.error("Gemini API HTTP \(http.statusCode): \(errBody.prefix(240), privacy: .public)")
+            throw GeminiAgentError.httpError(http.statusCode, errBody)
+        }
+
+        let parsed = try Self.parseGenerateContentResponse(data, uiElements: snapshot.uiElements)
+        agentLogger.info("Gemini response: \(parsed.actions.count) actions, \(parsed.text.count) chars text")
+        return parsed
+    }
+
+    /// Streams tokens live via `streamGenerateContent?alt=sse`, invoking `onTextDelta` on every chunk
+    /// so the cursor speech bubble reveals words in real time, while still accumulating all tool calls cleanly.
+    public func streamNextActions(
+        goal: String,
+        mode: KiteMode,
+        snapshot: ScreenContextSnapshot,
+        history: [String],
+        settings: AppSettings,
+        onTextUpdate: @escaping @Sendable (String) -> Void
+    ) async throws -> GeminiTurnOutput {
+        let credentials = try await authManager.credentials(for: settings)
+        let url = try authManager.streamGenerateContentURL(model: settings.actionModel, credentials: credentials)
+        agentLogger.info("Streaming \(mode.rawValue, privacy: .public) request to \(settings.actionModel, privacy: .public)")
+
+        let body = Self.buildGenerateContentBody(
+            goal: goal,
+            mode: mode,
+            snapshot: snapshot,
+            history: history,
+            apiMode: settings.computerUseAPIMode
+        )
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        for (k, v) in credentials.headers {
+            request.setValue(v, forHTTPHeaderField: k)
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (bytes, response) = try await urlSession.bytes(for: request)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            var errData = Data()
+            for try await b in bytes {
+                errData.append(b)
+                if errData.count >= 2048 { break }
+            }
+            let errBody = String(data: errData, encoding: .utf8) ?? ""
+            agentLogger.error("Gemini Stream HTTP \(http.statusCode): \(errBody.prefix(240), privacy: .public)")
+            throw GeminiAgentError.httpError(http.statusCode, errBody)
+        }
+
+        var accumulatedText = ""
+        var accumulatedActions: [DesktopAction] = []
+        var accumulatedCallNames: [String] = []
+
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard let chunk = Self.parseSSEDataLine(line, uiElements: snapshot.uiElements) else { continue }
+
+            if !chunk.text.isEmpty {
+                accumulatedText += chunk.text
+                onTextUpdate(accumulatedText)
+            }
+            if !chunk.actions.isEmpty {
+                accumulatedActions.append(contentsOf: chunk.actions)
+            }
+            if !chunk.rawFunctionCallNames.isEmpty {
+                accumulatedCallNames.append(contentsOf: chunk.rawFunctionCallNames)
+            }
+        }
+
+        let finalText = accumulatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        agentLogger.info("Gemini stream complete: \(accumulatedActions.count) actions, \(finalText.count) chars text")
+        return GeminiTurnOutput(
+            text: finalText,
+            actions: accumulatedActions,
+            rawFunctionCallNames: accumulatedCallNames
+        )
+    }
+
+    /// Parses a single `data: {...}` SSE line from `:streamGenerateContent?alt=sse`.
+    public static func parseSSEDataLine(
+        _ line: String,
+        uiElements: [AccessibleUIElement] = []
+    ) -> GeminiTurnOutput? {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("data:") else { return nil }
+        let jsonStr = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !jsonStr.isEmpty, jsonStr != "[DONE]",
+              let data = jsonStr.data(using: .utf8) else {
+            return nil
+        }
+        // Reuse exact response parser without trimming intermediate whitespace inside streaming deltas
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let candidates = root["candidates"] as? [[String: Any]],
+              let first = candidates.first,
+              let content = first["content"] as? [String: Any],
+              let parts = content["parts"] as? [[String: Any]] else {
+            return nil
+        }
+
+        var textDelta = ""
+        var actions: [DesktopAction] = []
+        var callNames: [String] = []
+
+        for part in parts {
+            if let text = part["text"] as? String {
+                textDelta += text
+            }
+            if let fn = part["functionCall"] as? [String: Any],
+               let name = fn["name"] as? String {
+                callNames.append(name)
+                let rawArgs = (fn["args"] as? [String: Any]) ?? [:]
+                let args = rawArgs.mapValues(JSONValue.fromFoundation)
+                if let action = parseFunctionCall(name: name, args: args, uiElements: uiElements) {
+                    actions.append(action)
+                }
+            }
+        }
+
+        return GeminiTurnOutput(text: textDelta, actions: actions, rawFunctionCallNames: callNames)
+    }
+
+    // MARK: - Request Builder
+
+    public static func buildGenerateContentBody(
+        goal: String,
+        mode: KiteMode,
+        snapshot: ScreenContextSnapshot,
+        history: [String],
+        apiMode: ComputerUseAPIMode
+    ) -> [String: Any] {
+        let historyBlock = history.isEmpty
+            ? "No actions executed yet."
+            : history.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+
+        let systemText: String
+        switch mode {
+        case .auto:
+            systemText = """
+            You are Gemini, a capable, fast macOS desktop companion & action agent.
+            Look at the screenshot, `User Cursor Position`, any `User Selected Screen Region`, and any `Selected Text` in Desktop Context.
+            Decide intelligently whether the user wants you to **ACT** or **ANSWER**:
+            1. **DO IT (Action requests)** — If the user asks you to open an app, open a website, create a Note/Reminder/Calendar event, draft an email, reveal a file in Finder, run an Apple Shortcut, write/rewrite/insert text into their active app, copy text, click a button, scroll, or complete a workflow:
+               - Prefer instant native macOS tools whenever applicable: `open_app`, `open_url`, `create_note`, `create_reminder`, `create_calendar_event`, `draft_email`, `reveal_in_finder`, `run_shortcut`, `insert_text`, `copy_to_clipboard`.
+               - When clicking a visible button, tab, link, checkbox, or field listed in `[Interactive UI Elements in Active Window]`, prefer `click_element(element_id)` for exact pixel accuracy (or `click_at(x, y)` if not listed).
+               - Prefer 1–2 high-confidence actions per turn so you can see the updated screen, then call `finish_task` with a brief summary when done.
+            2. **EXPLAIN / ANSWER (Questions)** — If the user asks a question ("what is this?", "explain this", "summarize", "spot the error"):
+               - Check `Element Directly Under Cursor` and `User Cursor Position` first. Optionally call `annotate_box` AT MOST ONCE to frame that single area (using the exact box coordinates if available), and reply concisely in 2–4 sentences.
+            Never clutter the screen with multiple boxes. Never guess passwords or bypass security dialogs.
+            """
+        case .guide:
+            systemText = """
+            You are Gemini, a focused macOS cursor companion.
+            Look closely at the user's screen, specifically at `User Cursor Position` (where their mouse is pointing), any `User Selected Screen Region` (framed in blue), and any `Selected Text`.
+            STRICT HIGHLIGHT RULES:
+            - Focus on ONE single specific element, widget, text block, or region — preferably directly at `User Cursor Position` (or inside `User Selected Screen Region`, or the single item the user explicitly asked about).
+            - Call `annotate_box` AT MOST ONCE to tightly frame that ONE area with a concise 2–5 word label.
+            - NEVER call `annotate_box` more than once. Do NOT clutter the screen with multiple boxes.
+            - Always also write a clear, natural, concise explanation (2–4 sentences) describing what it is and what's going on there.
+            Do NOT click or type; focus on describing that single area clearly.
+            """
+        case .computerUse, .liveVoice:
+            systemText = """
+            You are Gemini, a fast, precise macOS Computer Use agent.
+            Look at the current screenshot and Desktop Context, then choose the next desktop action(s) to accomplish the user's goal.
+            Coordinate system: normalized 0..1000 with (0,0) at top-left and (1000,1000) at bottom-right.
+            Rules:
+            - Prefer fast native tools (`open_app`, `open_url`, `insert_text`, `copy_to_clipboard`) whenever they accomplish a step directly.
+            - Always include a concise `intent` describing what you are doing.
+            - Prefer 1–2 high-confidence actions per turn so you can re-check the updated screen.
+            - When the goal is complete, call `finish_task` with a short summary.
+            - Never guess passwords or bypass security dialogs; ask the user via `finish_task` if credentials are needed.
+            """
+        }
+
+        let userText = """
+        User Goal: \(goal)
+
+        \(snapshot.metadataPromptBlock)
+
+        Recent Action History:
+        \(historyBlock)
+        """
+
+        let tools: [[String: Any]]
+        if mode == .computerUse && apiMode == .nativeComputerUse {
+            tools = [
+                [
+                    "computerUse": [
+                        "environment": "ENVIRONMENT_BROWSER"
+                    ]
+                ],
+                [
+                    "functionDeclarations": annotationAndFinishDeclarations()
+                ]
+            ]
+        } else {
+            let declarations = mode == .guide
+                ? singleFocusGuideDeclarations()
+                : nativeMacActionDeclarations() + desktopActionDeclarations() + singleFocusGuideDeclarations()
+            tools = [
+                ["functionDeclarations": declarations]
+            ]
+        }
+
+        return [
+            "systemInstruction": [
+                "parts": [["text": systemText]]
+            ],
+            "contents": [
+                [
+                    "role": "user",
+                    "parts": [
+                        ["text": userText],
+                        [
+                            "inlineData": [
+                                "mimeType": "image/jpeg",
+                                "data": snapshot.jpegData.base64EncodedString()
+                            ]
+                        ]
+                    ]
+                ]
+            ],
+            "tools": tools,
+            "generationConfig": [
+                "temperature": 0.2,
+                "maxOutputTokens": 1024
+            ]
+        ]
+    }
+
+    // MARK: - Response Parser (Supports both Structured Tools and Native Computer Use calls)
+
+    public static func parseGenerateContentResponse(
+        _ data: Data,
+        uiElements: [AccessibleUIElement] = []
+    ) throws -> GeminiTurnOutput {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let candidates = root["candidates"] as? [[String: Any]],
+              let first = candidates.first,
+              let content = first["content"] as? [String: Any],
+              let parts = content["parts"] as? [[String: Any]] else {
+            let raw = String(data: data, encoding: .utf8) ?? "<binary>"
+            throw GeminiAgentError.malformedResponse(String(raw.prefix(200)))
+        }
+
+        var textPieces: [String] = []
+        var actions: [DesktopAction] = []
+        var callNames: [String] = []
+
+        for part in parts {
+            if let text = part["text"] as? String, !text.isEmpty {
+                textPieces.append(text)
+            }
+            if let fn = part["functionCall"] as? [String: Any],
+               let name = fn["name"] as? String {
+                callNames.append(name)
+                let rawArgs = (fn["args"] as? [String: Any]) ?? [:]
+                let args = rawArgs.mapValues(JSONValue.fromFoundation)
+                if let action = parseFunctionCall(name: name, args: args, uiElements: uiElements) {
+                    actions.append(action)
+                }
+            }
+        }
+
+        return GeminiTurnOutput(
+            text: textPieces.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines),
+            actions: actions,
+            rawFunctionCallNames: callNames
+        )
+    }
+
+    /// Maps structured desktop tool names, Accessibility `click_element`, OR native Gemini `computer_use` action names into `DesktopAction`.
+    public static func parseFunctionCall(
+        name: String,
+        args: [String: JSONValue],
+        uiElements: [AccessibleUIElement] = []
+    ) -> DesktopAction? {
+        let intent = args["intent"]?.stringValue ?? args["label"]?.stringValue ?? friendlyIntent(for: name)
+
+        switch name {
+        case "click_element":
+            guard let elementID = args["element_id"]?.intValue,
+                  let match = uiElements.first(where: { $0.id == elementID }) else {
+                return nil
+            }
+            let clickType = args["click_type"]?.stringValue?.lowercased() ?? "single"
+            let fallbackIntent = match.title.isEmpty ? "Clicking element #\(elementID)" : "Clicking \(match.title)"
+            let resolvedIntent = args["intent"]?.stringValue ?? fallbackIntent
+            switch clickType {
+            case "double":
+                return DesktopAction(kind: .doubleClick(point: match.center), intent: resolvedIntent)
+            case "right":
+                return DesktopAction(kind: .rightClick(point: match.center), intent: resolvedIntent)
+            default:
+                return DesktopAction(kind: .click(point: match.center), intent: resolvedIntent)
+            }
+
+        case "click", "click_at":
+            guard let x = args["x"]?.doubleValue, let y = args["y"]?.doubleValue else { return nil }
+            return DesktopAction(kind: .click(point: NormalizedPoint(x: x, y: y)), intent: intent)
+
+        case "double_click", "double_click_at":
+            guard let x = args["x"]?.doubleValue, let y = args["y"]?.doubleValue else { return nil }
+            return DesktopAction(kind: .doubleClick(point: NormalizedPoint(x: x, y: y)), intent: intent)
+
+        case "right_click", "right_click_at":
+            guard let x = args["x"]?.doubleValue, let y = args["y"]?.doubleValue else { return nil }
+            return DesktopAction(kind: .rightClick(point: NormalizedPoint(x: x, y: y)), intent: intent)
+
+        case "hover_at", "move_cursor":
+            guard let x = args["x"]?.doubleValue, let y = args["y"]?.doubleValue else { return nil }
+            return DesktopAction(kind: .move(point: NormalizedPoint(x: x, y: y)), intent: intent)
+
+        case "drag_and_drop":
+            guard let fx = (args["from_x"] ?? args["x"])?.doubleValue,
+                  let fy = (args["from_y"] ?? args["y"])?.doubleValue,
+                  let tx = (args["to_x"] ?? args["destination_x"])?.doubleValue,
+                  let ty = (args["to_y"] ?? args["destination_y"])?.doubleValue else { return nil }
+            return DesktopAction(
+                kind: .drag(from: NormalizedPoint(x: fx, y: fy), to: NormalizedPoint(x: tx, y: ty)),
+                intent: intent
+            )
+
+        case "type_text", "type_text_at":
+            guard let text = args["text"]?.stringValue else { return nil }
+            let pressEnter = args["press_enter"]?.boolValue ?? false
+            return DesktopAction(kind: .typeText(text: text, pressEnter: pressEnter), intent: intent)
+
+        case "press_key", "key_combination":
+            if let keys = args["keys"]?.arrayValue?.compactMap(\.stringValue), !keys.isEmpty {
+                return DesktopAction(kind: .pressKey(keys: keys), intent: intent)
+            }
+            if let combo = args["keys"]?.stringValue {
+                let parts = combo.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+                if !parts.isEmpty {
+                    return DesktopAction(kind: .pressKey(keys: parts), intent: intent)
+                }
+            }
+            return nil
+
+        case "scroll", "scroll_at", "scroll_document":
+            let x = args["x"]?.doubleValue ?? 500
+            let y = args["y"]?.doubleValue ?? 500
+            let dx = args["delta_x"]?.intValue ?? 0
+            var dy = args["delta_y"]?.intValue ?? 0
+            if dy == 0, let direction = args["direction"]?.stringValue?.lowercased() {
+                let magnitude = args["magnitude"]?.intValue ?? 5
+                switch direction {
+                case "down": dy = -magnitude
+                case "up": dy = magnitude
+                default: break
+                }
+            }
+            return DesktopAction(kind: .scroll(point: NormalizedPoint(x: x, y: y), deltaX: dx, deltaY: dy), intent: intent)
+
+        case "open_app":
+            guard let name = args["name"]?.stringValue, !name.isEmpty else { return nil }
+            return DesktopAction(kind: .openApp(name: name), intent: args["intent"]?.stringValue ?? "Opening \(name)…")
+
+        case "open_url":
+            guard let url = args["url"]?.stringValue, !url.isEmpty else { return nil }
+            return DesktopAction(kind: .openURL(url: url), intent: args["intent"]?.stringValue ?? "Opening link…")
+
+        case "insert_text":
+            guard let text = args["text"]?.stringValue else { return nil }
+            return DesktopAction(kind: .insertText(text: text), intent: args["intent"]?.stringValue ?? "Inserting text…")
+
+        case "copy_to_clipboard":
+            guard let text = args["text"]?.stringValue else { return nil }
+            return DesktopAction(kind: .copyToClipboard(text: text), intent: args["intent"]?.stringValue ?? "Copied to clipboard")
+
+        case "create_note":
+            guard let title = args["title"]?.stringValue, !title.isEmpty else { return nil }
+            let body = args["body"]?.stringValue ?? ""
+            let folder = args["folder"]?.stringValue
+            return DesktopAction(kind: .createNote(title: title, body: body, folder: folder), intent: args["intent"]?.stringValue ?? "Creating note \(title)…")
+
+        case "create_reminder":
+            guard let title = args["title"]?.stringValue, !title.isEmpty else { return nil }
+            let notes = args["notes"]?.stringValue
+            let listName = args["list_name"]?.stringValue
+            return DesktopAction(kind: .createReminder(title: title, notes: notes, listName: listName), intent: args["intent"]?.stringValue ?? "Adding reminder…")
+
+        case "create_calendar_event":
+            guard let title = args["title"]?.stringValue, !title.isEmpty,
+                  let startISO = args["start_iso"]?.stringValue, !startISO.isEmpty else { return nil }
+            let endISO = args["end_iso"]?.stringValue
+            let notes = args["notes"]?.stringValue
+            return DesktopAction(kind: .createCalendarEvent(title: title, startISO: startISO, endISO: endISO, notes: notes), intent: args["intent"]?.stringValue ?? "Scheduling \(title)…")
+
+        case "draft_email":
+            let to = args["to"]?.stringValue ?? ""
+            let subject = args["subject"]?.stringValue ?? ""
+            let body = args["body"]?.stringValue ?? ""
+            return DesktopAction(kind: .draftEmail(to: to, subject: subject, body: body), intent: args["intent"]?.stringValue ?? "Drafting email…")
+
+        case "reveal_in_finder":
+            guard let path = args["path"]?.stringValue, !path.isEmpty else { return nil }
+            return DesktopAction(kind: .revealInFinder(path: path), intent: args["intent"]?.stringValue ?? "Opening in Finder…")
+
+        case "run_shortcut":
+            guard let name = args["name"]?.stringValue, !name.isEmpty else { return nil }
+            let input = args["input"]?.stringValue
+            return DesktopAction(kind: .runShortcut(name: name, input: input), intent: args["intent"]?.stringValue ?? "Running shortcut \(name)…")
+
+        case "wait", "wait_5_seconds":
+            let seconds = args["seconds"]?.doubleValue ?? 1.5
+            return DesktopAction(kind: .wait(seconds: min(max(seconds, 0.2), 10)), intent: intent)
+
+        case "annotate_box", "highlight_region":
+            guard let x = args["x"]?.doubleValue,
+                  let y = args["y"]?.doubleValue,
+                  let width = args["width"]?.doubleValue,
+                  let height = args["height"]?.doubleValue else { return nil }
+            let rect = NormalizedRect(x: x, y: y, width: width, height: height)
+            return DesktopAction(kind: .annotateBox(rect: rect, label: args["label"]?.stringValue), intent: intent)
+
+        case "annotate_arrow", "point_arrow":
+            guard let fx = args["from_x"]?.doubleValue,
+                  let fy = args["from_y"]?.doubleValue,
+                  let tx = args["to_x"]?.doubleValue,
+                  let ty = args["to_y"]?.doubleValue else { return nil }
+            return DesktopAction(
+                kind: .annotateArrow(
+                    from: NormalizedPoint(x: fx, y: fy),
+                    to: NormalizedPoint(x: tx, y: ty),
+                    label: args["label"]?.stringValue
+                ),
+                intent: intent
+            )
+
+        case "clear_annotations":
+            return DesktopAction(kind: .clearAnnotations, intent: "Clearing screen annotations")
+
+        case "finish_task":
+            let summary = args["summary"]?.stringValue ?? "Done"
+            return DesktopAction(kind: .finish(summary: summary), intent: summary)
+
+        case "perform_desktop_action":
+            guard let sub = args["action"]?.stringValue else { return nil }
+            return parseFunctionCall(name: sub, args: args)
+
+        default:
+            return nil
+        }
+    }
+
+    private static func friendlyIntent(for name: String) -> String {
+        switch name {
+        case "click", "click_at": return "Clicking element…"
+        case "double_click", "double_click_at": return "Double-clicking…"
+        case "right_click", "right_click_at": return "Opening context menu…"
+        case "type_text", "type_text_at": return "Typing text…"
+        case "press_key", "key_combination": return "Pressing shortcut…"
+        case "scroll", "scroll_at", "scroll_document": return "Scrolling…"
+        case "annotate_box", "highlight_region": return "Highlighting on screen"
+        case "annotate_arrow", "point_arrow": return "Pointing to element"
+        default: return name.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    // MARK: - Tool Schemas
+
+    private static func nativeMacActionDeclarations() -> [[String: Any]] {
+        [
+            [
+                "name": "open_app",
+                "description": "Immediately launch or switch to a macOS application by name (e.g. \"Safari\", \"Spotify\", \"Notes\", \"Calendar\", \"Mail\", \"Terminal\", \"Finder\", \"Messages\").",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "name": ["type": "STRING", "description": "macOS application name"],
+                        "intent": ["type": "STRING", "description": "Short label like 'Opening Safari'"]
+                    ],
+                    "required": ["name", "intent"]
+                ]
+            ],
+            [
+                "name": "open_url",
+                "description": "Open a website URL or Google Search URL in the user's default browser (e.g. 'https://www.google.com/search?q=...').",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "url": ["type": "STRING", "description": "Full https:// URL to open"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["url", "intent"]
+                ]
+            ],
+            [
+                "name": "insert_text",
+                "description": "Insert generated or rewritten text directly into the currently focused text field in the user's active app (replaces any selected text — ideal for 'Help me write', replies, emails, code, or rewrites).",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "text": ["type": "STRING", "description": "Text to insert directly into the active app"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["text", "intent"]
+                ]
+            ],
+            [
+                "name": "copy_to_clipboard",
+                "description": "Copy useful text, code, or summary directly to the user's macOS clipboard.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "text": ["type": "STRING"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["text", "intent"]
+                ]
+            ],
+            [
+                "name": "create_note",
+                "description": "Create a new note in Apple Notes.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "title": ["type": "STRING"],
+                        "body": ["type": "STRING"],
+                        "folder": ["type": "STRING", "description": "Optional Notes folder name"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["title", "body", "intent"]
+                ]
+            ],
+            [
+                "name": "create_reminder",
+                "description": "Create a new item in Apple Reminders.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "title": ["type": "STRING"],
+                        "notes": ["type": "STRING"],
+                        "list_name": ["type": "STRING"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["title", "intent"]
+                ]
+            ],
+            [
+                "name": "create_calendar_event",
+                "description": "Create an event in Apple Calendar using ISO-8601 local timestamps (e.g. '2026-12-28T15:00').",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "title": ["type": "STRING"],
+                        "start_iso": ["type": "STRING"],
+                        "end_iso": ["type": "STRING"],
+                        "notes": ["type": "STRING"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["title", "start_iso", "intent"]
+                ]
+            ],
+            [
+                "name": "draft_email",
+                "description": "Open a pre-filled Apple Mail compose draft (never sends automatically).",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "to": ["type": "STRING"],
+                        "subject": ["type": "STRING"],
+                        "body": ["type": "STRING"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["subject", "body", "intent"]
+                ]
+            ],
+            [
+                "name": "reveal_in_finder",
+                "description": "Open a folder or reveal a file in Finder (supports ~ paths like '~/Downloads').",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "path": ["type": "STRING"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["path", "intent"]
+                ]
+            ],
+            [
+                "name": "run_shortcut",
+                "description": "Run a macOS Apple Shortcut by name with optional text input.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "name": ["type": "STRING"],
+                        "input": ["type": "STRING"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["name", "intent"]
+                ]
+            ]
+        ]
+    }
+
+    private static func desktopActionDeclarations() -> [[String: Any]] {
+        [
+            [
+                "name": "click_element",
+                "description": "Pixel-accurately click an interactive UI element by its `#id` from `[Interactive UI Elements in Active Window]`.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "element_id": ["type": "INTEGER", "description": "The #id number of the element from the Accessibility list"],
+                        "click_type": ["type": "STRING", "description": "Optional: 'single' (default), 'double', or 'right'"],
+                        "intent": ["type": "STRING", "description": "Short label of what you are clicking"]
+                    ],
+                    "required": ["element_id", "intent"]
+                ]
+            ],
+            [
+                "name": "click_at",
+                "description": "Left-click at normalized (x, y) screen coordinates in 0..1000.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "x": ["type": "NUMBER"],
+                        "y": ["type": "NUMBER"],
+                        "intent": ["type": "STRING", "description": "Short label of what you are clicking"]
+                    ],
+                    "required": ["x", "y", "intent"]
+                ]
+            ],
+            [
+                "name": "double_click_at",
+                "description": "Double-click at normalized (x, y) coordinates.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "x": ["type": "NUMBER"],
+                        "y": ["type": "NUMBER"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["x", "y", "intent"]
+                ]
+            ],
+            [
+                "name": "right_click_at",
+                "description": "Right-click at normalized (x, y) coordinates.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "x": ["type": "NUMBER"],
+                        "y": ["type": "NUMBER"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["x", "y", "intent"]
+                ]
+            ],
+            [
+                "name": "drag_and_drop",
+                "description": "Drag from (from_x, from_y) to (to_x, to_y) in normalized 0..1000 coordinates.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "from_x": ["type": "NUMBER"],
+                        "from_y": ["type": "NUMBER"],
+                        "to_x": ["type": "NUMBER"],
+                        "to_y": ["type": "NUMBER"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["from_x", "from_y", "to_x", "to_y", "intent"]
+                ]
+            ],
+            [
+                "name": "type_text",
+                "description": "Type text into the currently focused field.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "text": ["type": "STRING"],
+                        "press_enter": ["type": "BOOLEAN"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["text", "intent"]
+                ]
+            ],
+            [
+                "name": "press_key",
+                "description": "Press a key or shortcut combo, e.g. [\"cmd\", \"k\"], [\"cmd\", \"space\"], [\"return\"], [\"escape\"].",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "keys": ["type": "ARRAY", "items": ["type": "STRING"]],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["keys", "intent"]
+                ]
+            ],
+            [
+                "name": "scroll_at",
+                "description": "Scroll at normalized (x, y) coordinates. Negative delta_y scrolls down, positive scrolls up.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "x": ["type": "NUMBER"],
+                        "y": ["type": "NUMBER"],
+                        "delta_x": ["type": "INTEGER"],
+                        "delta_y": ["type": "INTEGER"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["x", "y", "delta_y", "intent"]
+                ]
+            ],
+            [
+                "name": "wait",
+                "description": "Wait briefly for UI or page load before the next screenshot.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "seconds": ["type": "NUMBER"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["seconds", "intent"]
+                ]
+            ]
+        ]
+    }
+
+    private static func singleFocusGuideDeclarations() -> [[String: Any]] {
+        [
+            [
+                "name": "annotate_box",
+                "description": "Draw ONE single focused highlight box around the specific UI element or area at the user's cursor (normalized 0..1000 coordinates). Call AT MOST ONCE per turn.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "x": ["type": "NUMBER"],
+                        "y": ["type": "NUMBER"],
+                        "width": ["type": "NUMBER"],
+                        "height": ["type": "NUMBER"],
+                        "label": ["type": "STRING", "description": "Short 2-5 word title for this single focused area"]
+                    ],
+                    "required": ["x", "y", "width", "height"]
+                ]
+            ],
+            [
+                "name": "clear_annotations",
+                "description": "Clear any existing highlight box.",
+                "parameters": ["type": "OBJECT", "properties": [:]]
+            ],
+            [
+                "name": "finish_task",
+                "description": "Provide the concise spoken/bubble explanation for the user.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "summary": ["type": "STRING"]
+                    ],
+                    "required": ["summary"]
+                ]
+            ]
+        ]
+    }
+
+    private static func annotationAndFinishDeclarations() -> [[String: Any]] {
+        [
+            [
+                "name": "annotate_box",
+                "description": "Draw a glowing on-screen callout box over a UI element (normalized 0..1000 coordinates).",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "x": ["type": "NUMBER"],
+                        "y": ["type": "NUMBER"],
+                        "width": ["type": "NUMBER"],
+                        "height": ["type": "NUMBER"],
+                        "label": ["type": "STRING"]
+                    ],
+                    "required": ["x", "y", "width", "height"]
+                ]
+            ],
+            [
+                "name": "annotate_arrow",
+                "description": "Draw an animated curved arrow pointing from (from_x, from_y) to (to_x, to_y) in normalized 0..1000 coordinates.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "from_x": ["type": "NUMBER"],
+                        "from_y": ["type": "NUMBER"],
+                        "to_x": ["type": "NUMBER"],
+                        "to_y": ["type": "NUMBER"],
+                        "label": ["type": "STRING"]
+                    ],
+                    "required": ["from_x", "from_y", "to_x", "to_y"]
+                ]
+            ],
+            [
+                "name": "clear_annotations",
+                "description": "Clear existing on-screen annotations.",
+                "parameters": ["type": "OBJECT", "properties": [:]]
+            ],
+            [
+                "name": "finish_task",
+                "description": "Call when the user's goal is complete or when you need to ask the user a question.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "summary": ["type": "STRING"]
+                    ],
+                    "required": ["summary"]
+                ]
+            ]
+        ]
+    }
+}
