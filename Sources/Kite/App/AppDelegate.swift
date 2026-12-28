@@ -345,12 +345,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc public func openSettings() {
         if settingsWindow == nil {
             let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 600, height: 700),
+                contentRect: NSRect(x: 0, y: 0, width: 560, height: 560),
                 styleMask: [.titled, .closable, .miniaturizable],
                 backing: .buffered,
                 defer: false
             )
             win.title = "Kite Settings"
+            win.toolbarStyle = .preference
+            win.titlebarSeparatorStyle = .none
             win.center()
             win.isReleasedWhenClosed = false
             win.contentView = NSHostingView(

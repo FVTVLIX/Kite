@@ -1,12 +1,31 @@
 import SwiftUI
 import AppKit
 
+public enum KiteSettingsTab: String, CaseIterable, Identifiable {
+    case general = "General"
+    case gemini = "Gemini"
+    case memory = "Memory"
+    case privacy = "Privacy"
+
+    public var id: String { rawValue }
+
+    public var systemImage: String {
+        switch self {
+        case .general: return "sparkles"
+        case .gemini: return "key.horizontal"
+        case .memory: return "bolt.circle"
+        case .privacy: return "lock.shield"
+        }
+    }
+}
+
 public struct SettingsView: View {
     @ObservedObject public var coordinator: KiteCoordinator
     public var onContinueToKite: (() -> Void)?
     public var onRelaunchApp: (() -> Void)?
     public var onOpenOnboarding: (() -> Void)?
 
+    @State private var selectedTab: KiteSettingsTab = .general
     @State private var apiKeyDraft: String = ""
     @State private var revealAPIKey: Bool = false
     @State private var statusBanner: String?
@@ -18,8 +37,10 @@ public struct SettingsView: View {
     @State private var gcloudAccount: String?
     @State private var isCheckingGCloud = false
     @State private var isVisible = false
+
     @State private var newMemoryDraft: String = ""
     @State private var newMemoryCategory: String = "preference"
+    @State private var showNewWorkflowForm: Bool = false
     @State private var newWorkflowName: String = ""
     @State private var newWorkflowTrigger: String = ""
     @State private var newWorkflowInstructions: String = ""
@@ -41,572 +62,40 @@ public struct SettingsView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // Header with live Sparkle preview
-                    HStack(spacing: 14) {
-                        AnimatedGeminiSparkle(state: .summoned, audioLevel: 0.15, size: 38)
-                            .frame(width: 46, height: 46)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Kite")
-                                .font(.title2.bold())
-                            Text("Strictly Google / Gemini APIs · Live Voice, Screen Context & Computer Use")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
-
-                    Divider()
-
-                    // 1. Google Account / API Authentication
-                    GroupBox("Google Authentication") {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Picker("Auth Method", selection: $coordinator.settings.authMode) {
-                                ForEach(GoogleAuthMode.allCases) { mode in
-                                    Text(mode.rawValue).tag(mode)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-
-                            if coordinator.settings.authMode == .apiKey {
-                                HStack {
-                                    Group {
-                                        if revealAPIKey {
-                                            TextField("Paste Gemini API Key (AI Studio)", text: $apiKeyDraft)
-                                        } else {
-                                            SecureField("Paste Gemini API Key (AI Studio)", text: $apiKeyDraft)
-                                        }
-                                    }
-                                    .textFieldStyle(.roundedBorder)
-                                    .onSubmit { saveKeyAction() }
-
-                                    Button {
-                                        revealAPIKey.toggle()
-                                    } label: {
-                                        Image(systemName: revealAPIKey ? "eye.slash" : "eye")
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .help(revealAPIKey ? "Hide API key" : "Show API key")
-
-                                    Button("Save Key") {
-                                        saveKeyAction()
-                                    }
-                                    .buttonStyle(.borderedProminent)
-
-                                    Button(isTestingConnection ? "Testing…" : "Test") {
-                                        testKeyAction()
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .disabled(isTestingConnection)
-                                }
-
-                                HStack(spacing: 8) {
-                                    if coordinator.authManager.loadAPIKey() != nil {
-                                        Label("API key saved", systemImage: "checkmark.circle.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(.green)
-                                    } else {
-                                        Text("Paste your Google AI Studio key or set GEMINI_API_KEY.")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Link("Get API Key", destination: URL(string: "https://aistudio.google.com/apikey")!)
-                                        .font(.caption)
-                                }
-                            } else {
-                                HStack {
-                                    TextField("GCP Project ID", text: $coordinator.settings.vertexProjectID)
-                                        .textFieldStyle(.roundedBorder)
-                                    TextField("Region (e.g. us-central1)", text: $coordinator.settings.vertexLocation)
-                                        .textFieldStyle(.roundedBorder)
-                                        .frame(width: 155)
-                                }
-
-                                HStack {
-                                    if let email = gcloudAccount {
-                                        Label("Signed in: \(email)", systemImage: "checkmark.seal.fill")
-                                            .foregroundStyle(.green)
-                                            .font(.caption)
-                                    } else {
-                                        Text("Uses Google Cloud OAuth via `gcloud auth application-default login`.")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Button(isCheckingGCloud ? "Checking…" : "Check Google Account") {
-                                        checkGCloud()
-                                    }
-                                    .disabled(isCheckingGCloud)
-                                }
-                            }
-
-                            if let statusBanner {
-                                HStack(spacing: 6) {
-                                    Image(systemName: statusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                                    Text(statusBanner)
-                                }
-                                .font(.caption)
-                                .foregroundStyle(statusIsError ? .orange : .green)
-                            }
-                        }
-                        .padding(8)
-                    }
-
-                    // 2. macOS System Permissions (placed prominently right under Auth!)
-                    GroupBox {
-                        VStack(spacing: 8) {
-                            HStack {
-                                Text("macOS Permissions")
-                                    .font(.subheadline.bold())
-                                Spacer()
-                                Button("Reveal .app") {
-                                    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .help("Show Kite.app in Finder so you can add (+) it in System Settings if needed.")
-
-                                Button("Refresh") {
-                                    coordinator.refreshPermissions()
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-
-                                if let onRelaunchApp {
-                                    Button("Relaunch App") {
-                                        saveKeyIfDraftNonEmpty()
-                                        onRelaunchApp()
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .help("macOS often requires quitting & reopening after granting Screen Recording.")
-                                }
-                            }
-
-                            Divider()
-
-                            permissionRow(
-                                title: "Screen Recording",
-                                detail: "Required to see your screen. Enable in System Settings, then click Relaunch App.",
-                                granted: coordinator.hasScreenPermission,
-                                buttonTitle: "Open Settings",
-                                request: {
-                                    openPrivacyPane("Privacy_ScreenCapture")
-                                }
-                            )
-                            Divider()
-                            permissionRow(
-                                title: "Accessibility",
-                                detail: "Required for Computer Use clicks, typing & active window context",
-                                granted: coordinator.hasAccessibilityPermission,
-                                buttonTitle: "Open Settings",
-                                request: {
-                                    // Open System Settings directly instead of popping up repeated AX modal prompts
-                                    openPrivacyPane("Privacy_Accessibility")
-                                }
-                            )
-                            Divider()
-                            permissionRow(
-                                title: "Microphone",
-                                detail: "Required for Gemini Live real-time voice",
-                                granted: coordinator.hasMicrophonePermission,
-                                buttonTitle: "Grant…",
-                                request: {
-                                    let status = LiveAudioEngine.microphoneAuthorizationStatus()
-                                    if status == .denied || status == .restricted {
-                                        openPrivacyPane("Privacy_Microphone")
-                                    } else {
-                                        Task {
-                                            let granted = await LiveAudioEngine.requestMicrophonePermission()
-                                            coordinator.refreshPermissions()
-                                            if !granted {
-                                                openPrivacyPane("Privacy_Microphone")
-                                            }
-                                        }
-                                    }
-                                }
-                            )
-
-                            Divider()
-                            permissionRow(
-                                title: "Speech Recognition",
-                                detail: "Required for live voice dictation directly into the prompt box (⌥D)",
-                                granted: coordinator.hasSpeechPermission,
-                                buttonTitle: "Grant…",
-                                request: {
-                                    let status = DictationEngine.authorizationStatus()
-                                    if status == .denied || status == .restricted {
-                                        openPrivacyPane("Privacy_SpeechRecognition")
-                                    } else {
-                                        Task {
-                                            let granted = await DictationEngine.requestSpeechPermission()
-                                            coordinator.refreshPermissions()
-                                            if !granted {
-                                                openPrivacyPane("Privacy_SpeechRecognition")
-                                            }
-                                        }
-                                    }
-                                }
-                            )
-
-                            Divider()
-
-                            HStack(spacing: 6) {
-                                Image(systemName: "info.circle")
-                                    .foregroundStyle(.secondary)
-                                Text("Bundle ID: \(Bundle.main.bundleIdentifier ?? "unknown") · If a toggle is already on but shows ungranted, select it, click (−) to remove the old entry, then (+) to re-add Kite.app.")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(8)
-                    }
-
-                    // 3. Gemini Models & Voice
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("Gemini Models & Voice")
-                                    .font(.subheadline.bold())
-                                Spacer()
-                                Button(isFetchingModels ? "Loading…" : "Load My Account Models") {
-                                    fetchModelsAction()
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(isFetchingModels)
-                                .help("Query Google AI Studio for Live and Vision models enabled on your API key.")
-                            }
-
-                            Divider()
-
-                            HStack {
-                                Text("Live Voice Model")
-                                    .frame(width: 150, alignment: .leading)
-                                TextField("gemini-live-1", text: $coordinator.settings.liveModel)
-                                    .textFieldStyle(.roundedBorder)
-                                Menu("Presets") {
-                                    ForEach(discoveredLiveModels, id: \.self) { m in
-                                        Button(m) { coordinator.settings.liveModel = m }
-                                    }
-                                }
-                                .frame(width: 85)
-                            }
-
-                            HStack {
-                                Text("Action / Vision Model")
-                                    .frame(width: 150, alignment: .leading)
-                                TextField("gemini-2.5-flash", text: $coordinator.settings.actionModel)
-                                    .textFieldStyle(.roundedBorder)
-                                Menu("Presets") {
-                                    ForEach(discoveredActionModels, id: \.self) { m in
-                                        Button(m) { coordinator.settings.actionModel = m }
-                                    }
-                                }
-                                .frame(width: 85)
-                            }
-
-                            Picker("Computer Use Tool Mode", selection: $coordinator.settings.computerUseAPIMode) {
-                                ForEach(ComputerUseAPIMode.allCases) { m in
-                                    Text(m.rawValue).tag(m)
-                                }
-                            }
-
-                            Picker("Gemini Live Voice", selection: $coordinator.settings.voiceName) {
-                                ForEach(AppSettings.availableVoices, id: \.self) { v in
-                                    Text(v).tag(v)
-                                }
-                            }
-
-                            Stepper(
-                                "Max Autonomous Steps: \(coordinator.settings.maxAgentSteps)",
-                                value: $coordinator.settings.maxAgentSteps,
-                                in: 3...40
-                            )
-                        }
-                        .padding(8)
-                    }
-
-                    // 4. Cursor Companion & Top Notch HUD
-                    GroupBox("Cursor Companion & Notch HUD") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Toggle(
-                                "Google Gemini Star follows your cursor while active",
-                                isOn: $coordinator.settings.followCursorWhenActive
-                            )
-                            Toggle(
-                                "Show floating speech bubble next to the Star while responding",
-                                isOn: $coordinator.settings.showCursorSpeechBubble
-                            )
-                            Toggle(
-                                "Wiggle / shake cursor quickly to summon Gemini",
-                                isOn: $coordinator.settings.enableCursorShakeSummon
-                            )
-                            Toggle(
-                                "Speak replies aloud automatically",
-                                isOn: $coordinator.settings.speakResponsesAloud
-                            )
-                            Stepper(
-                                "Auto-hide notch bar after idle: \(Int(coordinator.settings.hudAutoHideSeconds))s",
-                                value: $coordinator.settings.hudAutoHideSeconds,
-                                in: 5...60,
-                                step: 1
-                            )
-                            Stepper(
-                                "Auto-hide cursor bubble after reply: \(Int(coordinator.settings.bubbleAutoHideSeconds))s",
-                                value: $coordinator.settings.bubbleAutoHideSeconds,
-                                in: 3...20,
-                                step: 1
-                            )
-                            HStack {
-                                Text("Cursor Star Size: \(Int(coordinator.settings.starSize))pt")
-                                    .frame(width: 175, alignment: .leading)
-                                Slider(value: $coordinator.settings.starSize, in: 18...34, step: 1)
-                            }
-                            HStack {
-                                Text("Bubble Color Flow Speed: \(String(format: "%.1f×", coordinator.settings.bubbleColorSpeed))")
-                                    .frame(width: 175, alignment: .leading)
-                                Slider(value: $coordinator.settings.bubbleColorSpeed, in: 0.5...2.0, step: 0.1)
-                            }
-                        }
-                        .padding(8)
-                    }
-
-                    // 5. Local Memory & Custom Saved Workflows (Milestone 4)
-                    GroupBox("Local Memory & Saved Workflows") {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Toggle(
-                                "Enable private local memory (stored only on this Mac in Application Support)",
-                                isOn: $coordinator.settings.enableLocalMemory
-                            )
-
-                            HStack(spacing: 6) {
-                                TextField("Add a preference or fact (e.g. \"Always write concise bullets\")", text: $newMemoryDraft)
-                                    .textFieldStyle(.roundedBorder)
-                                    .onSubmit { addMemoryAction() }
-
-                                Picker("", selection: $newMemoryCategory) {
-                                    Text("Preference").tag("preference")
-                                    Text("Fact").tag("fact")
-                                    Text("Contact").tag("contact")
-                                    Text("Context").tag("context")
-                                }
-                                .labelsHidden()
-                                .frame(width: 98)
-
-                                Button("Remember") {
-                                    addMemoryAction()
-                                }
-                                .buttonStyle(.bordered)
-                                .disabled(newMemoryDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            }
-
-                            if coordinator.memoryStore.memories.isEmpty {
-                                Text("No memories saved yet. Tell Kite \"remember that…\" anytime or add one above.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    ForEach(coordinator.memoryStore.memories) { item in
-                                        HStack(spacing: 8) {
-                                            Text(item.category.uppercased())
-                                                .font(.system(size: 9.5, weight: .bold))
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 2)
-                                                .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                                            Text(item.content)
-                                                .font(.caption)
-                                                .lineLimit(2)
-                                            Spacer()
-                                            Button {
-                                                coordinator.memoryStore.deleteMemory(id: item.id)
-                                            } label: {
-                                                Image(systemName: "trash")
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                            .buttonStyle(.borderless)
-                                        }
-                                    }
-                                    HStack {
-                                        Spacer()
-                                        Button("Clear All Memories", role: .destructive) {
-                                            coordinator.memoryStore.clearAllMemories()
-                                        }
-                                        .buttonStyle(.borderless)
-                                        .font(.caption)
-                                    }
-                                }
-                            }
-
-                            Divider()
-
-                            Text("Custom Saved Workflows (type /trigger in the notch bar or run from menu)")
-                                .font(.caption.weight(.semibold))
-
-                            HStack(spacing: 6) {
-                                TextField("Name (e.g. Morning Brief)", text: $newWorkflowName)
-                                    .textFieldStyle(.roundedBorder)
-                                TextField("Trigger (e.g. morning)", text: $newWorkflowTrigger)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 135)
-                                Picker("", selection: $newWorkflowMode) {
-                                    Text("Auto").tag(KiteMode.auto)
-                                    Text("Highlight").tag(KiteMode.guide)
-                                    Text("Automate").tag(KiteMode.computerUse)
-                                }
-                                .labelsHidden()
-                                .frame(width: 92)
-                            }
-
-                            HStack(spacing: 6) {
-                                TextField("Instructions (optional {input} placeholder for extra text)", text: $newWorkflowInstructions)
-                                    .textFieldStyle(.roundedBorder)
-                                    .onSubmit { addWorkflowAction() }
-                                Button("Save Workflow") {
-                                    addWorkflowAction()
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(
-                                    newWorkflowName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                                    newWorkflowInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                )
-                            }
-
-                            ForEach(coordinator.memoryStore.workflows) { wf in
-                                HStack(alignment: .top, spacing: 8) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(wf.name)
-                                                .font(.caption.weight(.semibold))
-                                            Text("/\(wf.trigger)")
-                                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                                .foregroundStyle(.blue)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1)
-                                                .background(Capsule().fill(Color.blue.opacity(0.12)))
-                                        }
-                                        Text(wf.instructions)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(2)
-                                    }
-                                    Spacer()
-                                    Button("Run") {
-                                        coordinator.runWorkflow(wf)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
-
-                                    Button {
-                                        coordinator.memoryStore.deleteWorkflow(id: wf.id)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.borderless)
-                                }
-                                .padding(.vertical, 2)
-                            }
-                        }
-                        .padding(8)
-                    }
-
-                    // 6. Safety & Privacy (Freefall-style Guardrails)
-                    GroupBox("Safety & Privacy Guardrails") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Toggle(
-                                "Require confirmation before sensitive/destructive actions (Pay, Delete, Send, Passwords)",
-                                isOn: $coordinator.settings.requireConfirmationForSensitiveActions
-                            )
-                            Toggle(
-                                "Black out password managers (1Password, Bitwarden, Apple Passwords, Keychain) from screenshots",
-                                isOn: $coordinator.settings.blackoutSensitiveApps
-                            )
-                            Text("Global Hotkeys: ⌥Space summons/dismisses · ⌥D dictates · ⌥S selects region · ⌥Esc kills automation.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(8)
-                    }
-
-                    // 7. Updates & Onboarding (Milestone 6)
-                    GroupBox("Updates & Welcome Guide") {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Kite v\(ReleaseUpdateChecker.currentAppVersion)")
-                                        .font(.subheadline.weight(.semibold))
-                                    updateStatusLabel
-                                }
-                                Spacer()
-                                if let onOpenOnboarding {
-                                    Button("Welcome Guide") {
-                                        onOpenOnboarding()
-                                    }
-                                    .buttonStyle(.bordered)
-                                }
-                                Button("Check for Updates") {
-                                    Task { await coordinator.checkForUpdates() }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(coordinator.updateStatus == .checking)
-                            }
-
-                            if case .updateAvailable(let info) = coordinator.updateStatus {
-                                HStack(spacing: 8) {
-                                    if let dmg = info.dmgDownloadURL {
-                                        Button("Download \(info.tagName) (.dmg)") {
-                                            NSWorkspace.shared.open(dmg)
-                                        }
-                                        .buttonStyle(.borderedProminent)
-                                        .controlSize(.small)
-                                    }
-                                    Button("View Release Notes") {
-                                        NSWorkspace.shared.open(info.releaseURL)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                }
-                            }
-                        }
-                        .padding(8)
-                    }
-                }
-                .padding(20)
-            }
+            // Native macOS Preferences-Style Top Tab Bar
+            topTabBar
 
             Divider()
 
-            // Sticky Bottom Action Bar: Save & Launch Kite!
-            HStack {
-                Text("Tip: Press ⌥Space anytime to summon or hide Kite.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button {
-                    saveKeyIfDraftNonEmpty()
-                    onContinueToKite?()
-                } label: {
-                    Label("Start Kite", systemImage: "sparkles")
-                        .font(.system(size: 13, weight: .semibold))
+            // Tab Content (Native macOS Sequoia `.formStyle(.grouped)` rounded bubble cards)
+            Group {
+                switch selectedTab {
+                case .general:
+                    generalTab
+                case .gemini:
+                    geminiTab
+                case .memory:
+                    memoryTab
+                case .privacy:
+                    privacyTab
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(!canLaunch)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .background(.regularMaterial)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider()
+
+            // Clean Footer Bar
+            footerBar
         }
-        .frame(width: 600, height: 700)
+        .frame(width: 560, height: 560)
+        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             isVisible = true
             apiKeyDraft = coordinator.authManager.loadAPIKey() ?? ""
             coordinator.refreshPermissions()
+            if !coordinator.authManager.hasValidConfiguration(for: coordinator.settings) {
+                selectedTab = .gemini
+            }
             if coordinator.settings.authMode == .vertexOAuth {
                 checkGCloud()
             }
@@ -623,6 +112,665 @@ public struct SettingsView: View {
             if isVisible && NSApp.windows.contains(where: { $0.title == "Kite Settings" && $0.isVisible }) {
                 coordinator.refreshPermissions()
             }
+        }
+        .onChange(of: coordinator.updateStatus) { _, newValue in
+            if newValue == .checking {
+                selectedTab = .general
+            }
+        }
+    }
+
+    // MARK: - Top Tab Bar
+
+    private var topTabBar: some View {
+        HStack(spacing: 6) {
+            ForEach(KiteSettingsTab.allCases) { tab in
+                let isSelected = selectedTab == tab
+                let showDot = (tab == .privacy && (!coordinator.hasScreenPermission || !coordinator.hasAccessibilityPermission))
+                    || (tab == .gemini && !canLaunch)
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        selectedTab = tab
+                    }
+                } label: {
+                    VStack(spacing: 4) {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: tab.systemImage)
+                                .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
+                                .frame(width: 24, height: 20)
+                            if showDot {
+                                Circle()
+                                    .fill(Color.orange)
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: 4, y: -2)
+                            }
+                        }
+                        Text(tab.rawValue)
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    }
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .frame(width: 78, height: 48)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+
+    // MARK: - Tab 1: General
+
+    private var generalTab: some View {
+        Form {
+            Section {
+                HStack(spacing: 12) {
+                    AnimatedGeminiSparkle(state: .summoned, audioLevel: 0, size: 32)
+                        .frame(width: 40, height: 40)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("Kite for macOS")
+                                .font(.headline)
+                            Text("v\(ReleaseUpdateChecker.currentAppVersion)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                        }
+                        updateStatusLabel
+                    }
+                    Spacer()
+                    if let onOpenOnboarding {
+                        Button("Guide") {
+                            onOpenOnboarding()
+                        }
+                        .controlSize(.small)
+                    }
+                    Button("Updates") {
+                        Task { await coordinator.checkForUpdates() }
+                    }
+                    .controlSize(.small)
+                    .disabled(coordinator.updateStatus == .checking)
+                }
+
+                if case .updateAvailable(let info) = coordinator.updateStatus {
+                    HStack(spacing: 8) {
+                        Label("New release \(info.tagName) available", systemImage: "arrow.down.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.blue)
+                        Spacer()
+                        if let dmg = info.dmgDownloadURL {
+                            Button("Download .dmg") {
+                                NSWorkspace.shared.open(dmg)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                        Button("Notes") {
+                            NSWorkspace.shared.open(info.releaseURL)
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            Section("Cursor Companion") {
+                Toggle("Star follows cursor", isOn: $coordinator.settings.followCursorWhenActive)
+                Toggle("Show streaming cursor bubble", isOn: $coordinator.settings.showCursorSpeechBubble)
+                Toggle("Wiggle cursor to summon notch bar", isOn: $coordinator.settings.enableCursorShakeSummon)
+                Toggle("Speak replies aloud", isOn: $coordinator.settings.speakResponsesAloud)
+            }
+
+            Section("Appearance & Auto-Hide") {
+                LabeledContent("Cursor Star Size") {
+                    HStack(spacing: 8) {
+                        Slider(value: $coordinator.settings.starSize, in: 18...34, step: 1)
+                            .frame(width: 150)
+                        Text("\(Int(coordinator.settings.starSize))pt")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                }
+
+                LabeledContent("Bubble Color Flow") {
+                    HStack(spacing: 8) {
+                        Slider(value: $coordinator.settings.bubbleColorSpeed, in: 0.5...2.0, step: 0.1)
+                            .frame(width: 150)
+                        Text(String(format: "%.1f×", coordinator.settings.bubbleColorSpeed))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                }
+
+                Stepper(
+                    "Auto-hide notch bar after \(Int(coordinator.settings.hudAutoHideSeconds))s idle",
+                    value: $coordinator.settings.hudAutoHideSeconds,
+                    in: 5...60,
+                    step: 1
+                )
+
+                Stepper(
+                    "Auto-hide cursor bubble after \(Int(coordinator.settings.bubbleAutoHideSeconds))s",
+                    value: $coordinator.settings.bubbleAutoHideSeconds,
+                    in: 3...20,
+                    step: 1
+                )
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - Tab 2: Gemini
+
+    private var geminiTab: some View {
+        Form {
+            Section("Google Authentication") {
+                Picker("Method", selection: $coordinator.settings.authMode) {
+                    ForEach(GoogleAuthMode.allCases) { mode in
+                        Text(mode == .apiKey ? "AI Studio Key" : "Vertex AI (OAuth)").tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if coordinator.settings.authMode == .apiKey {
+                    HStack(spacing: 6) {
+                        Group {
+                            if revealAPIKey {
+                                TextField("Paste Gemini API Key", text: $apiKeyDraft)
+                            } else {
+                                SecureField("Paste Gemini API Key", text: $apiKeyDraft)
+                            }
+                        }
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { saveKeyAction() }
+
+                        Button {
+                            revealAPIKey.toggle()
+                        } label: {
+                            Image(systemName: revealAPIKey ? "eye.slash" : "eye")
+                        }
+                        .buttonStyle(.borderless)
+                        .help(revealAPIKey ? "Hide API key" : "Show API key")
+
+                        Button("Save") {
+                            saveKeyAction()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+
+                        Button(isTestingConnection ? "Testing…" : "Test") {
+                            testKeyAction()
+                        }
+                        .controlSize(.small)
+                        .disabled(isTestingConnection)
+                    }
+
+                    HStack {
+                        if coordinator.authManager.loadAPIKey() != nil {
+                            Label("Key stored in macOS Keychain", systemImage: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        } else {
+                            Text("Paste an AI Studio key or set GEMINI_API_KEY.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Link("Get API Key →", destination: URL(string: "https://aistudio.google.com/apikey")!)
+                            .font(.caption)
+                    }
+                } else {
+                    TextField("GCP Project ID", text: $coordinator.settings.vertexProjectID)
+                    TextField("Region", text: $coordinator.settings.vertexLocation)
+
+                    HStack {
+                        if let email = gcloudAccount {
+                            Label("Signed in: \(email)", systemImage: "checkmark.seal.fill")
+                                .foregroundStyle(.green)
+                                .font(.caption)
+                        } else {
+                            Text("Uses `gcloud auth application-default login`.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(isCheckingGCloud ? "Checking…" : "Check Account") {
+                            checkGCloud()
+                        }
+                        .controlSize(.small)
+                        .disabled(isCheckingGCloud)
+                    }
+                }
+
+                if let statusBanner {
+                    Label(statusBanner, systemImage: statusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(statusIsError ? .orange : .green)
+                }
+            }
+
+            Section {
+                LabeledContent("Action & Vision") {
+                    HStack(spacing: 6) {
+                        TextField("gemini-2.5-flash", text: $coordinator.settings.actionModel)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 195)
+                        Menu("Presets") {
+                            ForEach(discoveredActionModels, id: \.self) { m in
+                                Button(m) { coordinator.settings.actionModel = m }
+                            }
+                        }
+                        .controlSize(.small)
+                        .frame(width: 78)
+                    }
+                }
+
+                LabeledContent("Live Voice") {
+                    HStack(spacing: 6) {
+                        TextField("gemini-live-1", text: $coordinator.settings.liveModel)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 195)
+                        Menu("Presets") {
+                            ForEach(discoveredLiveModels, id: \.self) { m in
+                                Button(m) { coordinator.settings.liveModel = m }
+                            }
+                        }
+                        .controlSize(.small)
+                        .frame(width: 78)
+                    }
+                }
+
+                Picker("Tool Mode", selection: $coordinator.settings.computerUseAPIMode) {
+                    ForEach(ComputerUseAPIMode.allCases) { m in
+                        Text(m.rawValue).tag(m)
+                    }
+                }
+
+                Picker("Voice", selection: $coordinator.settings.voiceName) {
+                    ForEach(AppSettings.availableVoices, id: \.self) { v in
+                        Text(v).tag(v)
+                    }
+                }
+
+                Stepper(
+                    "Max Autonomous Steps: \(coordinator.settings.maxAgentSteps)",
+                    value: $coordinator.settings.maxAgentSteps,
+                    in: 3...40
+                )
+            } header: {
+                HStack {
+                    Text("Models & Voice")
+                    Spacer()
+                    Button(isFetchingModels ? "Loading…" : "Load Account Models") {
+                        fetchModelsAction()
+                    }
+                    .controlSize(.mini)
+                    .disabled(isFetchingModels)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - Tab 3: Memory & Workflows
+
+    private var memoryTab: some View {
+        Form {
+            Section {
+                Toggle("Enable Private Local Memory", isOn: $coordinator.settings.enableLocalMemory)
+
+                HStack(spacing: 6) {
+                    TextField("Remember a preference or fact…", text: $newMemoryDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { addMemoryAction() }
+
+                    Picker("", selection: $newMemoryCategory) {
+                        Text("Preference").tag("preference")
+                        Text("Fact").tag("fact")
+                        Text("Contact").tag("contact")
+                        Text("Context").tag("context")
+                    }
+                    .labelsHidden()
+                    .frame(width: 96)
+
+                    Button("Add") {
+                        addMemoryAction()
+                    }
+                    .controlSize(.small)
+                    .disabled(newMemoryDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                if coordinator.memoryStore.memories.isEmpty {
+                    Text("No saved memories yet. Tell Kite \"remember that…\" anytime or add one above.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(coordinator.memoryStore.memories) { item in
+                        HStack(spacing: 8) {
+                            Text(item.category.capitalized)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+                            Text(item.content)
+                                .font(.callout)
+                                .lineLimit(2)
+                            Spacer()
+                            Button {
+                                coordinator.memoryStore.deleteMemory(id: item.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("Local Memory")
+                    Spacer()
+                    if !coordinator.memoryStore.memories.isEmpty {
+                        Button("Clear All", role: .destructive) {
+                            coordinator.memoryStore.clearAllMemories()
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                    }
+                }
+            } footer: {
+                Text("Stored privately on this Mac in Application Support (0600 permissions).")
+            }
+
+            Section {
+                if showNewWorkflowForm {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            TextField("Name (e.g. Morning Brief)", text: $newWorkflowName)
+                                .textFieldStyle(.roundedBorder)
+                            TextField("Trigger (e.g. morning)", text: $newWorkflowTrigger)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 130)
+                            Picker("", selection: $newWorkflowMode) {
+                                Text("Auto").tag(KiteMode.auto)
+                                Text("Highlight").tag(KiteMode.guide)
+                                Text("Automate").tag(KiteMode.computerUse)
+                            }
+                            .labelsHidden()
+                            .frame(width: 88)
+                        }
+                        HStack(spacing: 6) {
+                            TextField("Instructions (use {input} for extra text)", text: $newWorkflowInstructions)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit { addWorkflowAction() }
+                            Button("Save") {
+                                addWorkflowAction()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(
+                                newWorkflowName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                newWorkflowInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            )
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                ForEach(coordinator.memoryStore.workflows) { wf in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(wf.name)
+                                    .font(.subheadline.weight(.medium))
+                                Text("/\(wf.trigger)")
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(.blue)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.blue.opacity(0.12)))
+                            }
+                            Text(wf.instructions)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button("Run") {
+                            coordinator.runWorkflow(wf)
+                        }
+                        .controlSize(.small)
+                        Button {
+                            coordinator.memoryStore.deleteWorkflow(id: wf.id)
+                        } label: {
+                            Image(systemName: "trash")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("Saved Workflows")
+                    Spacer()
+                    Button(showNewWorkflowForm ? "Done" : "+ New Workflow") {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            showNewWorkflowForm.toggle()
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption.weight(.medium))
+                }
+            } footer: {
+                Text("Type /trigger in the Top-Notch bar or launch from the menu bar.")
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - Tab 4: Privacy & Permissions
+
+    private var privacyTab: some View {
+        Form {
+            Section {
+                permissionRow(
+                    icon: "rectangle.dashed.badge.record",
+                    color: .blue,
+                    title: "Screen Recording",
+                    detail: "See your active window or lassoed selection",
+                    granted: coordinator.hasScreenPermission,
+                    buttonTitle: "Open Settings"
+                ) {
+                    openPrivacyPane("Privacy_ScreenCapture")
+                }
+
+                permissionRow(
+                    icon: "cursorarrow.click.2",
+                    color: .purple,
+                    title: "Accessibility",
+                    detail: "Inspect UI controls under cursor & automate actions",
+                    granted: coordinator.hasAccessibilityPermission,
+                    buttonTitle: "Open Settings"
+                ) {
+                    openPrivacyPane("Privacy_Accessibility")
+                }
+
+                permissionRow(
+                    icon: "mic.fill",
+                    color: .red,
+                    title: "Microphone",
+                    detail: "Voice dictation (⌥D) and Gemini Live Voice",
+                    granted: coordinator.hasMicrophonePermission,
+                    buttonTitle: "Grant"
+                ) {
+                    let status = LiveAudioEngine.microphoneAuthorizationStatus()
+                    if status == .denied || status == .restricted {
+                        openPrivacyPane("Privacy_Microphone")
+                    } else {
+                        Task {
+                            let ok = await LiveAudioEngine.requestMicrophonePermission()
+                            coordinator.refreshPermissions()
+                            if !ok { openPrivacyPane("Privacy_Microphone") }
+                        }
+                    }
+                }
+
+                permissionRow(
+                    icon: "waveform",
+                    color: .green,
+                    title: "Speech Recognition",
+                    detail: "Transcribe dictated prompts directly into the notch bar",
+                    granted: coordinator.hasSpeechPermission,
+                    buttonTitle: "Grant"
+                ) {
+                    let status = DictationEngine.authorizationStatus()
+                    if status == .denied || status == .restricted {
+                        openPrivacyPane("Privacy_SpeechRecognition")
+                    } else {
+                        Task {
+                            let ok = await DictationEngine.requestSpeechPermission()
+                            coordinator.refreshPermissions()
+                            if !ok { openPrivacyPane("Privacy_SpeechRecognition") }
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Button("Refresh Status") {
+                        coordinator.refreshPermissions()
+                    }
+                    .controlSize(.small)
+
+                    Button("Reveal Kite.app") {
+                        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                    }
+                    .controlSize(.small)
+
+                    Spacer()
+
+                    if let onRelaunchApp {
+                        Button("Relaunch App") {
+                            saveKeyIfDraftNonEmpty()
+                            onRelaunchApp()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            } header: {
+                Text("macOS Permissions")
+            } footer: {
+                Text("Bundle ID: \(Bundle.main.bundleIdentifier ?? "com.kiteapp.mac") · Relaunch after toggling Screen Recording.")
+            }
+
+            Section {
+                Toggle("Confirm before sensitive actions (Pay, Delete, Send, Passwords)", isOn: $coordinator.settings.requireConfirmationForSensitiveActions)
+                Toggle("Black out password managers from screenshots", isOn: $coordinator.settings.blackoutSensitiveApps)
+            } header: {
+                Text("Safety Guardrails")
+            } footer: {
+                Text("Shortcuts: ⌥Space Notch · ⌥D Dictate · ⌥S Select Area · ⌥Esc Kill Switch")
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - Footer Bar
+
+    private var footerBar: some View {
+        HStack {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(canLaunch ? Color.green : Color.orange)
+                    .frame(width: 7, height: 7)
+                Text(canLaunch ? "Ready · Press ⌥Space anytime" : "Add your Gemini API key in Gemini tab")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button {
+                saveKeyIfDraftNonEmpty()
+                onContinueToKite?()
+            } label: {
+                Label("Start Kite", systemImage: "sparkles")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+            .disabled(!canLaunch)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+
+    // MARK: - Helper Views & Actions
+
+    private func permissionRow(
+        icon: String,
+        color: Color,
+        title: String,
+        detail: String,
+        granted: Bool,
+        buttonTitle: String,
+        request: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(color.opacity(0.16))
+                    .frame(width: 28, height: 28)
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(color)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.subheadline.weight(.medium))
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if granted {
+                Label("Granted", systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.green)
+            } else {
+                Button(buttonTitle, action: request)
+                    .controlSize(.small)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusLabel: some View {
+        switch coordinator.updateStatus {
+        case .idle:
+            Text("Strictly Google Gemini APIs · Zero external dependencies")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .checking:
+            Text("Checking GitHub Releases…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .upToDate(let current):
+            Label("Up to date (v\(current))", systemImage: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.green)
+        case .updateAvailable(let info):
+            Label("Update available: \(info.tagName)", systemImage: "arrow.down.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.blue)
+        case .failed(let msg):
+            Label(msg, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
         }
     }
 
@@ -679,7 +827,7 @@ public struct SettingsView: View {
                 discoveredActionModels = models.actionModels
                 discoveredLiveModels = models.liveModels
                 statusIsError = false
-                statusBanner = "Loaded \(models.actionModels.count) Vision models & \(models.liveModels.count) Live models from your Google account."
+                statusBanner = "Loaded \(models.actionModels.count) Vision & \(models.liveModels.count) Live models."
             } catch {
                 statusIsError = true
                 statusBanner = error.localizedDescription
@@ -688,62 +836,9 @@ public struct SettingsView: View {
         }
     }
 
-    private func permissionRow(
-        title: String,
-        detail: String,
-        granted: Bool,
-        buttonTitle: String = "Grant…",
-        request: @escaping () -> Void
-    ) -> some View {
-        HStack {
-            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                .foregroundStyle(granted ? .green : .orange)
-                .font(.title3)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.subheadline.weight(.semibold))
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            if granted {
-                Text("Granted")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.green)
-            } else {
-                Button(buttonTitle, action: request)
-                    .buttonStyle(.bordered)
-            }
-        }
-    }
-
     private func openPrivacyPane(_ pane: String) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
             NSWorkspace.shared.open(url)
-        }
-    }
-
-    @ViewBuilder
-    private var updateStatusLabel: some View {
-        switch coordinator.updateStatus {
-        case .idle:
-            Text("Checks GitHub Releases (FVTVLIX/Kite) on demand.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        case .checking:
-            Text("Checking GitHub Releases…")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        case .upToDate(let current):
-            Label("You're up to date (v\(current)).", systemImage: "checkmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(.green)
-        case .updateAvailable(let info):
-            Label("Update available: \(info.title)", systemImage: "arrow.down.circle.fill")
-                .font(.caption)
-                .foregroundStyle(.blue)
-        case .failed(let msg):
-            Label("Update check failed: \(msg)", systemImage: "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundStyle(.orange)
         }
     }
 
@@ -776,5 +871,6 @@ public struct SettingsView: View {
         newWorkflowName = ""
         newWorkflowTrigger = ""
         newWorkflowInstructions = ""
+        showNewWorkflowForm = false
     }
 }
