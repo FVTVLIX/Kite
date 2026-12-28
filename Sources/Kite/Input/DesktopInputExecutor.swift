@@ -66,7 +66,7 @@ public enum SafetyGate {
         switch action.kind {
         case .annotateBox, .annotateArrow, .clearAnnotations, .copyToClipboard,
              .createNote, .createReminder, .createCalendarEvent, .draftEmail, .revealInFinder,
-             .saveMemory, .forgetMemory, .saveWorkflow, .showWalkthrough,
+             .saveMemory, .forgetMemory, .saveWorkflow, .showWalkthrough, .guidedTour,
              .wait, .finish, .move:
             return nil
         default:
@@ -266,7 +266,7 @@ public final class DesktopInputExecutor: @unchecked Sendable {
             try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             return nil
 
-        case .annotateBox, .annotateArrow, .clearAnnotations, .showWalkthrough, .finish:
+        case .annotateBox, .annotateArrow, .clearAnnotations, .showWalkthrough, .guidedTour, .finish:
             break
         }
         return nil

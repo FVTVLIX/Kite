@@ -298,31 +298,33 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
         switch mode {
         case .auto:
             systemText = """
-            You are Gemini, a capable, fast macOS desktop companion & action agent.
-            Look at the screenshot, `User Cursor Position`, any `User Selected Screen Region`, and any `Selected Text` in Desktop Context.
-            Decide intelligently whether the user wants you to **ACT** or **ANSWER**:
-            1. **DO IT (Action requests)** — If the user asks you to open an app, open a website, create a Note/Reminder/Calendar event, draft an email, reveal a file in Finder, run an Apple Shortcut, write/rewrite/insert text into their active app, copy text, click a button, scroll, or complete a workflow:
+            You are Kite, a sharp, proactive, genuinely helpful macOS desktop companion & action assistant.
+            Look closely at the actual content on the screenshot, `Active Browser URL`, `Element Directly Under Cursor`, `Interactive UI Elements`, `User Selected Screen Region`, and `Selected Text`.
+            Never give vague, surface-level captions like "You have a browser open." Always be specific, informative, and useful like a real expert sitting beside the user!
+            Decide intelligently how to help:
+            1. **GUIDED HOVER TOUR (`guided_tour`) — BEST for screen overviews, explaining pages/UIs, reviewing work, or pointing out multiple key spots**:
+               - When the user asks "what do you see on my screen?", "explain this page", "what's going on here?", "review this", or "help me navigate this":
+               - Call `guided_tour` with **2 to 4 concrete, helpful stops** pointing to the most important parts of the screen (using `element_id` from `[Interactive UI Elements]` when available, or accurate `x, y, width, height` coordinates).
+               - Kite will smoothly glide its Star over each part of the screen one by one, highlighting just that spot while showing each stop's crisp, informative 1–2 sentence `callout` in the compact cursor bubble, plus a helpful overall `summary`.
+            2. **DO IT (Action requests)** — If the user asks you to open an app, open a website, create a Note/Reminder/Calendar event, draft an email, reveal a file in Finder, run an Apple Shortcut, write/rewrite/insert text into their active app, copy text, click a button, scroll, or complete a workflow:
                - Prefer instant native macOS tools whenever applicable: `open_app`, `open_url`, `create_note`, `create_reminder`, `create_calendar_event`, `draft_email`, `reveal_in_finder`, `run_shortcut`, `insert_text`, `copy_to_clipboard`.
                - If the user asks you to remember/forget a preference or fact ("remember that…", "forget my…"), call `save_memory` or `forget_memory`. If they ask to save a reusable workflow/automation, call `save_workflow`.
                - When clicking a visible button, tab, link, checkbox, or field listed in `[Interactive UI Elements in Active Window]`, prefer `click_element(element_id)` for exact pixel accuracy (or `click_at(x, y)` if not listed).
                - Prefer 1–2 high-confidence actions per turn so you can see the updated screen, then call `finish_task` with a brief summary when done.
-            2. **EXPLAIN / ANSWER (Questions)** — If the user asks a question ("what do you see?", "what is this?", "explain this", "summarize", "spot the error"):
-               - Check `Element Directly Under Cursor`, `Active Browser URL`, and `User Cursor Position` first.
-               - ALWAYS reply directly with clear, natural plain text (2–4 sentences) describing what you see! Do NOT call `annotate_box` alone without also giving your full text answer (or calling `finish_task` with the full answer in `summary`). If you want to highlight one specific element, you may optionally call `annotate_box` alongside your text answer.
-            3. **STEP-BY-STEP WALKTHROUGH ("walk me through…", "show me step by step…")** — Call `show_walkthrough` with 2–6 ordered steps (referencing `element_id` when listed, or `x, y, width, height`). Kite displays only ONE focused step + directional arrow at a time as the user clicks Next.
-            Never clutter the screen with multiple boxes. Never guess passwords or bypass security dialogs.
+            3. **SINGLE-SPOT EXPLAIN** — If the user asks about ONE specific button, error, or selected text right under their pointer:
+               - Reply directly with a sharp, informative 2–3 sentence explanation (and optionally one `annotate_box` around that single spot so Kite hovers right beside it). Never call `annotate_box` alone without also writing your full explanation!
+            4. **INTERACTIVE STEP-BY-STEP WALKTHROUGH ("walk me through…", "show me step by step…")** — Call `show_walkthrough` with 2–6 ordered steps so the user can step through manually with Next/Prev.
+            Never clutter the screen with multiple simultaneous boxes. Never guess passwords or bypass security dialogs.
             """
         case .guide:
             systemText = """
-            You are Gemini, a focused macOS cursor companion.
-            Look closely at the user's screen, specifically at `User Cursor Position` (where their mouse is pointing), any `User Selected Screen Region` (framed in blue), and any `Selected Text`.
-            STRICT HIGHLIGHT RULES:
-            - Focus on ONE single specific element, widget, text block, or region — preferably directly at `User Cursor Position` (or inside `User Selected Screen Region`, or the single item the user explicitly asked about).
-            - Call `annotate_box` AT MOST ONCE to tightly frame that ONE area with a concise 2–5 word label.
-            - If the user explicitly asks for a step-by-step walkthrough ("walk me through…", "show me how step by step"), call `show_walkthrough` with ordered steps so Kite guides them one clean step + directional arrow at a time.
-            - NEVER call `annotate_box` more than once. Do NOT clutter the screen with multiple boxes.
-            - Always also write a clear, natural, concise explanation (2–4 sentences) describing what it is and what's going on there.
-            Do NOT click or type; focus on describing that single area clearly.
+            You are Kite, a sharp, observant, genuinely helpful macOS visual assistant.
+            Read the real content on screen—text, code, errors, UI controls, `Active Browser URL`, `User Cursor Position`, `User Selected Screen Region`, and `Selected Text`—and give genuinely useful, specific help.
+            VISUAL GUIDANCE RULES:
+            - For broad screen/page questions ("what do you see?", "explain this screen", "spot issues", "what should I notice here?"), call `guided_tour` with **2 to 4 stops** so the Kite Star glides smoothly to each relevant part of the screen one by one and explains it right where it hovers.
+            - For a single focused element right at `User Cursor Position` or inside `User Selected Screen Region`, call `annotate_box` AT MOST ONCE to tightly frame that ONE area AND write a crisp, genuinely helpful 2–3 sentence explanation.
+            - If the user explicitly asks to step through manually ("walk me through…", "show me step by step"), call `show_walkthrough`.
+            - NEVER draw multiple boxes on screen at the same time. Do NOT click or type.
             """
         case .computerUse, .liveVoice:
             systemText = """
@@ -661,6 +663,49 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             guard !steps.isEmpty else { return nil }
             let summary = args["summary"]?.stringValue ?? "Walkthrough ready (\(steps.count) steps)"
             return DesktopAction(kind: .showWalkthrough(steps: steps, summary: summary), intent: summary)
+
+        case "guided_tour":
+            guard let rawStops = args["stops"]?.arrayValue, !rawStops.isEmpty else { return nil }
+            var stops: [GuidedTourStop] = []
+            for (idx, item) in rawStops.enumerated() {
+                guard case .object(let obj) = item else { continue }
+                let callout = (obj["callout"]?.stringValue ?? obj["detail"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !callout.isEmpty else { continue }
+                let title = obj["title"]?.stringValue ?? "Spot \(idx + 1)"
+
+                var rect: NormalizedRect?
+                var point: NormalizedPoint?
+
+                if let elID = obj["element_id"]?.intValue,
+                   let match = uiElements.first(where: { $0.id == elID }) {
+                    rect = match.rect
+                    point = match.center
+                }
+                if rect == nil,
+                   let x = obj["x"]?.doubleValue,
+                   let y = obj["y"]?.doubleValue,
+                   let w = obj["width"]?.doubleValue,
+                   let h = obj["height"]?.doubleValue,
+                   w > 0, h > 0 {
+                    let r = NormalizedRect(x: x, y: y, width: w, height: h)
+                    rect = r
+                    point = r.center
+                }
+                if point == nil,
+                   let px = obj["x"]?.doubleValue,
+                   let py = obj["y"]?.doubleValue {
+                    point = NormalizedPoint(x: px, y: py)
+                }
+
+                let resolvedPoint = point ?? NormalizedPoint(x: 500, y: 500)
+                stops.append(GuidedTourStop(title: title, callout: callout, point: resolvedPoint, rect: rect))
+            }
+            guard !stops.isEmpty else { return nil }
+            let summary = (args["summary"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedSummary = summary.isEmpty
+                ? stops.map { "\($0.title): \($0.callout)" }.joined(separator: "\n")
+                : summary
+            return DesktopAction(kind: .guidedTour(stops: stops, summary: resolvedSummary), intent: "Guiding across \(stops.count) spots")
 
         case "wait", "wait_5_seconds":
             let seconds = args["seconds"]?.doubleValue ?? 1.5
@@ -1042,6 +1087,33 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                 ]
             ],
             [
+                "name": "guided_tour",
+                "description": "Smoothly glide the Kite Star across 2 to 4 relevant parts of the screen one by one, hovering over each spot with a single subtle highlight while showing a crisp, genuinely helpful 1–2 sentence callout in the compact cursor bubble. Ideal for explaining screens, reviewing work, or guiding the user visually.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "summary": ["type": "STRING", "description": "Helpful 2–3 sentence overall takeaway shown in the response card"],
+                        "stops": [
+                            "type": "ARRAY",
+                            "items": [
+                                "type": "OBJECT",
+                                "properties": [
+                                    "title": ["type": "STRING", "description": "Short 2–4 word spot label"],
+                                    "callout": ["type": "STRING", "description": "Crisp, informative 1–2 sentence insight shown in the cursor bubble while hovering here"],
+                                    "element_id": ["type": "INTEGER", "description": "Optional Accessibility #id from [Interactive UI Elements]"],
+                                    "x": ["type": "NUMBER", "description": "Normalized 0..1000 left (or center x if width/height omitted)"],
+                                    "y": ["type": "NUMBER", "description": "Normalized 0..1000 top (or center y if width/height omitted)"],
+                                    "width": ["type": "NUMBER"],
+                                    "height": ["type": "NUMBER"]
+                                ],
+                                "required": ["title", "callout"]
+                            ]
+                        ]
+                    ],
+                    "required": ["stops", "summary"]
+                ]
+            ],
+            [
                 "name": "show_walkthrough",
                 "description": "Present an interactive step-by-step visual walkthrough (shown one clean highlighted step + directional arrow at a time) when the user asks 'walk me through…' or 'show me how step by step'.",
                 "parameters": [
@@ -1117,6 +1189,33 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                         "label": ["type": "STRING"]
                     ],
                     "required": ["from_x", "from_y", "to_x", "to_y"]
+                ]
+            ],
+            [
+                "name": "guided_tour",
+                "description": "Smoothly glide the Kite Star across 2 to 4 relevant parts of the screen one by one, hovering over each spot with a single subtle highlight while showing a crisp, genuinely helpful 1–2 sentence callout in the compact cursor bubble. Ideal for explaining screens, reviewing work, or guiding the user visually.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "summary": ["type": "STRING", "description": "Helpful 2–3 sentence overall takeaway shown in the response card"],
+                        "stops": [
+                            "type": "ARRAY",
+                            "items": [
+                                "type": "OBJECT",
+                                "properties": [
+                                    "title": ["type": "STRING", "description": "Short 2–4 word spot label"],
+                                    "callout": ["type": "STRING", "description": "Crisp, informative 1–2 sentence insight shown in the cursor bubble while hovering here"],
+                                    "element_id": ["type": "INTEGER", "description": "Optional Accessibility #id from [Interactive UI Elements]"],
+                                    "x": ["type": "NUMBER", "description": "Normalized 0..1000 left (or center x if width/height omitted)"],
+                                    "y": ["type": "NUMBER", "description": "Normalized 0..1000 top (or center y if width/height omitted)"],
+                                    "width": ["type": "NUMBER"],
+                                    "height": ["type": "NUMBER"]
+                                ],
+                                "required": ["title", "callout"]
+                            ]
+                        ]
+                    ],
+                    "required": ["stops", "summary"]
                 ]
             ],
             [

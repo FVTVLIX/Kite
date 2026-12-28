@@ -721,4 +721,58 @@ final class KiteTests: XCTestCase {
         controller.syncDynamicWindows()
         XCTAssertEqual(controller.debugStarWindowFrame?.size, KiteCursorStarView.compactSize)
     }
+
+    @MainActor
+    func testGuidedTourParsingDwellAndLifecycle() {
+        let el = AccessibleUIElement(
+            id: 5,
+            role: "AXButton",
+            title: "Create Pull Request",
+            rect: NormalizedRect(x: 680, y: 180, width: 140, height: 34)
+        )
+
+        let action = GeminiComputerUseAgent.parseFunctionCall(
+            name: "guided_tour",
+            args: [
+                "summary": .string("Your GitHub PR is ready to create once you check the diff."),
+                "stops": .array([
+                    .object([
+                        "title": .string("PR Button"),
+                        "callout": .string("Click here when you're ready to open the pull request."),
+                        "element_id": .number(5)
+                    ]),
+                    .object([
+                        "title": .string("Diff Viewer"),
+                        "callout": .string("Two files changed—everything compiles cleanly."),
+                        "x": .number(120),
+                        "y": .number(320),
+                        "width": .number(520),
+                        "height": .number(280)
+                    ])
+                ])
+            ],
+            uiElements: [el]
+        )
+
+        guard case .guidedTour(let stops, let summary) = action?.kind else {
+            return XCTFail("Expected .guidedTour action")
+        }
+        XCTAssertEqual(stops.count, 2)
+        XCTAssertEqual(stops[0].rect, el.rect)
+        XCTAssertEqual(stops[0].point, el.center)
+        XCTAssertTrue(stops[0].dwellSeconds >= 3.0 && stops[0].dwellSeconds <= 5.8)
+        XCTAssertTrue(summary.contains("GitHub PR"))
+
+        let coord = KiteCoordinator()
+        coord.startGuidedTour(stops, summary: summary)
+        XCTAssertTrue(coord.isGuidedTourActive)
+        XCTAssertTrue(coord.isAutopilotActive)
+        XCTAssertEqual(coord.guidedTourTotal, 2)
+        XCTAssertEqual(coord.lastAssistantMessage, summary)
+
+        coord.stopGuidedTour(returnToCursor: false)
+        XCTAssertFalse(coord.isGuidedTourActive)
+        XCTAssertFalse(coord.isAutopilotActive)
+        XCTAssertTrue(coord.annotations.isEmpty)
+    }
 }

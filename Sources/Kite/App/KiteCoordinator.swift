@@ -87,6 +87,12 @@ public final class KiteCoordinator: ObservableObject {
     @Published public var activeWalkthroughSteps: [WalkthroughStep] = []
     @Published public var currentWalkthroughIndex: Int = 0
 
+    // HeyClicky-Style Guided Hover Tour State
+    @Published public var isGuidedTourActive: Bool = false
+    @Published public var guidedTourIndex: Int = 0
+    @Published public var guidedTourTotal: Int = 0
+    @Published public var guidedTourCurrentTitle: String = ""
+
     // Milestone 6: In-App GitHub Release Update Checker
     @Published public var updateStatus: UpdateCheckStatus = .idle
 
@@ -127,7 +133,7 @@ public final class KiteCoordinator: ObservableObject {
     }
 
     public var isAutopilotActive: Bool {
-        if isAutopilotGliding { return true }
+        if isAutopilotGliding || isStarAnchoredToTarget || isGuidedTourActive { return true }
         if case .acting = state { return true }
         return false
     }
@@ -146,6 +152,8 @@ public final class KiteCoordinator: ObservableObject {
     private let dictationEngine = DictationEngine()
 
     private var activeTask: Task<Void, Never>?
+    private var guidedTourTask: Task<Void, Never>?
+    private var guidedTourSkipContinuation: CheckedContinuation<Void, Never>?
     private var hudAutoHideTask: Task<Void, Never>?
     private var bubbleAutoHideTask: Task<Void, Never>?
     private var isHUDHovered: Bool = false
@@ -158,6 +166,8 @@ public final class KiteCoordinator: ObservableObject {
     private var localMouseMonitor: Any?
     private var shakeDetector = CursorShakeDetector()
     private var isAutopilotGliding: Bool = false
+    private var isStarAnchoredToTarget: Bool = false
+    private var anchorStartMouseLocation: NSPoint?
     private var workspaceObserver: NSObjectProtocol?
     private var lastExternalApp: NSRunningApplication?
     private var guideHistory: [String] = []
@@ -234,6 +244,7 @@ public final class KiteCoordinator: ObservableObject {
     /// Hides the Top Notch HUD bar while keeping the little Google Star visible on the cursor!
     public func dismiss() {
         cancelAutoHideTimers()
+        stopGuidedTour(returnToCursor: false)
         stopDictation(submit: false)
         talkBackEngine.stop()
         stopAllActivity()
@@ -252,6 +263,8 @@ public final class KiteCoordinator: ObservableObject {
     public func dismissBubbleAndHighlights() {
         bubbleAutoHideTask?.cancel()
         bubbleAutoHideTask = nil
+        stopGuidedTour(returnToCursor: true)
+        isStarAnchoredToTarget = false
         cursorBubbleText = ""
         activeWalkthroughSteps.removeAll()
         currentWalkthroughIndex = 0
@@ -294,7 +307,7 @@ public final class KiteCoordinator: ObservableObject {
             guard !Task.isCancelled, let self else { return }
             // Don't hide if user started a new task/dictation/live call
             if self.isDictating || self.isLiveSessionActive || self.isSpeakingReply
-                || self.isAutomationRunning || !self.activeWalkthroughSteps.isEmpty {
+                || self.isAutomationRunning || self.isGuidedTourActive || !self.activeWalkthroughSteps.isEmpty {
                 return
             }
             if case .thinking = self.state { return }
@@ -302,6 +315,10 @@ public final class KiteCoordinator: ObservableObject {
             if case .confirming = self.state { return }
 
             self.cursorBubbleText = ""
+            if self.isStarAnchoredToTarget {
+                self.isStarAnchoredToTarget = false
+                self.onStarScreenPointChanged?(self.currentStarScreenPoint())
+            }
             if case .guiding = self.state {
                 self.state = .summoned
             }
@@ -324,6 +341,7 @@ public final class KiteCoordinator: ObservableObject {
                   !self.isSelectingRegion,
                   !self.isSpeakingReply,
                   !self.isAutomationRunning,
+                  !self.isGuidedTourActive,
                   self.cursorBubbleText.isEmpty,
                   self.activeWalkthroughSteps.isEmpty,
                   self.pendingConfirmation == nil,
@@ -344,6 +362,7 @@ public final class KiteCoordinator: ObservableObject {
     }
 
     public func emergencyStop() {
+        stopGuidedTour(returnToCursor: true)
         stopDictation(submit: false)
         talkBackEngine.stop()
         stopAllActivity()
@@ -398,6 +417,147 @@ public final class KiteCoordinator: ObservableObject {
         state = .guiding("Paused — click Next Step or Resume")
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             self.pauseContinuation = continuation
+        }
+    }
+
+    // MARK: - HeyClicky-Style Guided Hover Tour (Star Glides Across Screen Explaining Each Spot)
+
+    public func startGuidedTour(_ stops: [GuidedTourStop], summary: String, displayBounds: CGRect? = nil) {
+        guard !stops.isEmpty else { return }
+        cancelAutoHideTimers()
+        stopGuidedTour(returnToCursor: false)
+
+        isGuidedTourActive = true
+        guidedTourTotal = stops.count
+        guidedTourIndex = 0
+        isStarAnchoredToTarget = true
+        anchorStartMouseLocation = NSEvent.mouseLocation
+
+        if !summary.isEmpty {
+            lastAssistantMessage = summary
+            appendLog(.gemini, summary)
+        }
+
+        guidedTourTask = Task { [weak self] in
+            guard let self else { return }
+            for (idx, stop) in stops.enumerated() {
+                if Task.isCancelled { break }
+                self.guidedTourIndex = idx
+                self.guidedTourCurrentTitle = stop.title
+
+                // Position the star right beside the spot (without covering the content itself)
+                let perch: NormalizedPoint
+                if let rect = stop.rect {
+                    let preferRight = rect.x + rect.width < 760
+                    let px = preferRight
+                        ? min(rect.x + rect.width + 18, 955)
+                        : max(rect.x - 18, 45)
+                    let py = min(max(rect.y + min(rect.height * 0.35, 36), 44), 920)
+                    perch = NormalizedPoint(x: px, y: py)
+                } else {
+                    perch = NormalizedPoint(
+                        x: min(max(stop.point.x + 18, 42), 950),
+                        y: min(max(stop.point.y - 10, 42), 920)
+                    )
+                }
+
+                // Clear old box while gliding so the transition feels crisp and un-cluttered
+                self.annotations.removeAll()
+                self.state = .guiding(stop.title)
+                await self.glideCompanion(to: perch, duration: 0.42, displayBounds: displayBounds)
+                if Task.isCancelled { break }
+
+                if let rect = stop.rect {
+                    self.annotations = [OverlayAnnotation(kind: .box, rect: rect, label: stop.title)]
+                } else {
+                    self.spawnClickRipple(at: stop.point)
+                }
+
+                self.cursorBubbleText = stop.callout
+                self.appendLog(.action, "Hovering \(stop.title): \(stop.callout)")
+
+                if self.settings.speakResponsesAloud {
+                    self.talkBackEngine.speak(stop.callout)
+                }
+
+                await self.dwellForTourStop(seconds: stop.dwellSeconds)
+            }
+
+            guard !Task.isCancelled else { return }
+            // Smoothly wrap up tour and glide the Star right back to the user's cursor!
+            self.annotations.removeAll()
+            self.cursorBubbleText = ""
+            self.isGuidedTourActive = false
+            self.guidedTourTotal = 0
+            self.guidedTourIndex = 0
+            self.guidedTourCurrentTitle = ""
+
+            if let cursorNorm = self.currentCursorNormalizedPoint() {
+                let home = NormalizedPoint(
+                    x: min(max(cursorNorm.x + 19, 28), 972),
+                    y: min(max(cursorNorm.y - 15, 28), 972)
+                )
+                await self.glideCompanion(to: home, duration: 0.28, displayBounds: nil)
+            }
+            self.isStarAnchoredToTarget = false
+            self.anchorStartMouseLocation = nil
+            self.onStarScreenPointChanged?(self.currentStarScreenPoint())
+            self.state = self.isSummoned ? .summoned : (self.isStarVisible ? .summoned : .dormant)
+            self.scheduleHUDAutoHide()
+        }
+    }
+
+    public func skipToNextTourStop() {
+        let cont = guidedTourSkipContinuation
+        guidedTourSkipContinuation = nil
+        cont?.resume()
+    }
+
+    public func stopGuidedTour(returnToCursor: Bool = true) {
+        guidedTourTask?.cancel()
+        guidedTourTask = nil
+        let cont = guidedTourSkipContinuation
+        guidedTourSkipContinuation = nil
+        cont?.resume()
+
+        let wasActive = isGuidedTourActive
+        isGuidedTourActive = false
+        guidedTourTotal = 0
+        guidedTourIndex = 0
+        guidedTourCurrentTitle = ""
+
+        if wasActive {
+            annotations.removeAll()
+            cursorBubbleText = ""
+            isStarAnchoredToTarget = false
+            anchorStartMouseLocation = nil
+            if returnToCursor {
+                onStarScreenPointChanged?(currentStarScreenPoint())
+            }
+            if isSummoned {
+                state = .summoned
+                scheduleHUDAutoHide()
+            }
+        }
+    }
+
+    private func dwellForTourStop(seconds: Double) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            }
+            group.addTask { @MainActor [weak self] in
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    self?.guidedTourSkipContinuation = cont
+                }
+            }
+            _ = await group.next()
+            group.cancelAll()
+            await MainActor.run { [weak self] in
+                let cont = self?.guidedTourSkipContinuation
+                self?.guidedTourSkipContinuation = nil
+                cont?.resume()
+            }
         }
     }
 
@@ -677,6 +837,8 @@ public final class KiteCoordinator: ObservableObject {
 
     public func submitPrompt() {
         cancelAutoHideTimers()
+        stopGuidedTour(returnToCursor: false)
+        isStarAnchoredToTarget = false
         if isDictating {
             dictationEngine.stop(submitTranscript: false)
             isDictating = false
@@ -941,6 +1103,10 @@ public final class KiteCoordinator: ObservableObject {
 
                 var summaryText = output.text
                 for action in output.actions {
+                    if case .guidedTour(let stops, let summary) = action.kind {
+                        self.startGuidedTour(stops, summary: summary, displayBounds: snapshot.displayBounds)
+                        return
+                    }
                     if case .showWalkthrough(let steps, let summary) = action.kind {
                         self.startWalkthrough(steps, summary: summary, displayBounds: snapshot.displayBounds)
                         return
@@ -958,8 +1124,10 @@ public final class KiteCoordinator: ObservableObject {
                     if case .annotateBox(let rect, let label) = singleBox.kind {
                         focusedLabel = label
                         self.annotations = [OverlayAnnotation(kind: .box, rect: rect, label: label)]
-                        let perch = NormalizedPoint(x: min(rect.x + rect.width + 24, 940), y: max(rect.y - 12, 46))
-                        await self.glideCompanion(to: perch, duration: 0.30)
+                        let perch = NormalizedPoint(x: min(rect.x + rect.width + 20, 945), y: max(rect.y - 10, 44))
+                        self.isStarAnchoredToTarget = true
+                        self.anchorStartMouseLocation = NSEvent.mouseLocation
+                        await self.glideCompanion(to: perch, duration: 0.34, displayBounds: snapshot.displayBounds)
                     }
                 } else if let region = regionToUse {
                     self.annotations = [OverlayAnnotation(kind: .box, rect: region, label: "Focused Area")]
@@ -1126,16 +1294,23 @@ public final class KiteCoordinator: ObservableObject {
 
                     var didExecuteDesktopAction = false
                     var focusedBoxLabel: String?
+                    var focusedBoxRect: NormalizedRect?
 
                     // Enforce at most 1 highlight box even in Smart Auto mode
                     if let singleBox = Self.selectSingleFocusedBox(from: turn.actions, near: focusCursor),
                        case .annotateBox(let rect, let label) = singleBox.kind {
                         focusedBoxLabel = label
+                        focusedBoxRect = rect
                         self.annotations = [OverlayAnnotation(kind: .box, rect: rect, label: label)]
                     }
 
                     for action in turn.actions {
                         try Task.checkCancellation()
+
+                        if case .guidedTour(let stops, let summary) = action.kind {
+                            self.startGuidedTour(stops, summary: summary, displayBounds: snapshot.displayBounds)
+                            return
+                        }
 
                         if case .showWalkthrough(let steps, let summary) = action.kind {
                             self.startWalkthrough(steps, summary: summary, displayBounds: snapshot.displayBounds)
@@ -1239,8 +1414,17 @@ public final class KiteCoordinator: ObservableObject {
                         }
                     }
 
-                    // If this turn only drew a highlight box (no desktop actions), ensure we ALWAYS show a clear text answer!
+                    // If this turn only drew a highlight box (no desktop actions), glide the Star over to hover beside it & ensure a crisp explanation!
                     if !didExecuteDesktopAction {
+                        if let rect = focusedBoxRect {
+                            let perch = NormalizedPoint(
+                                x: min(rect.x + rect.width + 20, 945),
+                                y: min(max(rect.y + min(rect.height * 0.3, 30), 44), 920)
+                            )
+                            self.isStarAnchoredToTarget = true
+                            self.anchorStartMouseLocation = NSEvent.mouseLocation
+                            await self.glideCompanion(to: perch, duration: 0.34, displayBounds: snapshot.displayBounds)
+                        }
                         if self.lastAssistantMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             let fallback = try await self.computerUseAgent.streamTextAnswerFallback(
                                 goal: goal,
@@ -1474,12 +1658,26 @@ public final class KiteCoordinator: ObservableObject {
         guard isStarVisible,
               settings.followCursorWhenActive,
               !isAutopilotGliding,
+              !isGuidedTourActive,
               !isSelectingRegion else {
             return
         }
 
         // Keep Star perched by the target while actively automating clicks
         if case .acting = state { return }
+
+        // If Star is anchored beside a highlighted spot it's explaining, ignore slight jitter;
+        // smoothly rejoin the cursor if the user intentionally sweeps the mouse away (> 130pt).
+        if isStarAnchoredToTarget {
+            if let start = anchorStartMouseLocation {
+                let moved = hypot(loc.x - start.x, loc.y - start.y)
+                if moved < 130 {
+                    return
+                }
+            }
+            isStarAnchoredToTarget = false
+            anchorStartMouseLocation = nil
+        }
 
         // Update `pinnedCursorPoint` (plain non-@Published) whenever outside the Top-Notch HUD
         let isOverHUD = hudScreenRectProvider?()?.contains(loc) ?? false

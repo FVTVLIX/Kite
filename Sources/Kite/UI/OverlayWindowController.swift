@@ -43,6 +43,7 @@ public final class OverlayWindowController {
             if self?.coordinator.lastAssistantMessage.isEmpty == true
                 && self?.coordinator.pendingConfirmation == nil
                 && self?.coordinator.isAutomationRunning == false
+                && self?.coordinator.isGuidedTourActive == false
                 && self?.coordinator.activeWalkthroughSteps.isEmpty == true {
                 let topHeight: CGFloat = 86
                 frame.origin.y = frame.maxY - topHeight
@@ -162,7 +163,7 @@ public final class OverlayWindowController {
         if expanded {
             let size = KiteCursorStarView.expandedSize
             let inset = KiteCursorStarView.starCenterInset
-            let flipLeft = center.x > (screen.frame.maxX - 355)
+            let flipLeft = center.x > (screen.frame.maxX - 300)
 
             if starLayout.placeBubbleOnLeft != flipLeft {
                 starLayout.placeBubbleOnLeft = flipLeft

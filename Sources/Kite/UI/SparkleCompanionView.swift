@@ -282,7 +282,7 @@ public struct KiteCursorStarView: View {
     @ObservedObject public var layout: StarWindowLayout
 
     public static let compactSize = CGSize(width: 48, height: 48)
-    public static let expandedSize = CGSize(width: 372, height: 260)
+    public static let expandedSize = CGSize(width: 304, height: 196)
     public static let starCenterInset: CGFloat = 24
 
     public init(coordinator: KiteCoordinator, layout: StarWindowLayout) {
@@ -292,17 +292,17 @@ public struct KiteCursorStarView: View {
 
     public var body: some View {
         let showBubble = coordinator.shouldShowCursorBubble
-        let bubbleWidth: CGFloat = hasSubstantialBubbleResponse ? 296 : 210
+        let maxBubbleWidth: CGFloat = hasSubstantialBubbleResponse ? 236 : 168
         let starSize = CGFloat(min(max(coordinator.settings.starSize, 18), 34))
 
         Group {
             if showBubble {
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .top, spacing: 6) {
                     if layout.placeBubbleOnLeft {
                         Spacer(minLength: 0)
-                        cursorSpeechBubble(width: bubbleWidth, pointsRight: true)
+                        cursorSpeechBubble(maxWidth: maxBubbleWidth, pointsRight: true)
                             .transition(.asymmetric(
-                                insertion: .scale(scale: 0.88, anchor: .topTrailing).combined(with: .opacity),
+                                insertion: .scale(scale: 0.86, anchor: .topTrailing).combined(with: .opacity),
                                 removal: .opacity
                             ))
                     }
@@ -312,19 +312,19 @@ public struct KiteCursorStarView: View {
                         audioLevel: effectiveAudioLevel,
                         size: starSize
                     )
-                    .frame(width: max(28, starSize + 4), height: max(28, starSize + 4))
+                    .frame(width: max(26, starSize + 4), height: max(26, starSize + 4))
 
                     if !layout.placeBubbleOnLeft {
-                        cursorSpeechBubble(width: bubbleWidth, pointsRight: false)
+                        cursorSpeechBubble(maxWidth: maxBubbleWidth, pointsRight: false)
                             .transition(.asymmetric(
-                                insertion: .scale(scale: 0.88, anchor: .topLeading).combined(with: .opacity),
+                                insertion: .scale(scale: 0.86, anchor: .topLeading).combined(with: .opacity),
                                 removal: .opacity
                             ))
                         Spacer(minLength: 0)
                     }
                 }
-                .padding(.top, max(4, Self.starCenterInset - max(28, starSize + 4) / 2))
-                .padding(.horizontal, max(4, Self.starCenterInset - max(28, starSize + 4) / 2))
+                .padding(.top, max(4, Self.starCenterInset - max(26, starSize + 4) / 2))
+                .padding(.horizontal, max(4, Self.starCenterInset - max(26, starSize + 4) / 2))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 AnimatedGeminiSparkle(
@@ -352,7 +352,7 @@ public struct KiteCursorStarView: View {
     }
 
     @ViewBuilder
-    private func cursorSpeechBubble(width: CGFloat, pointsRight: Bool) -> some View {
+    private func cursorSpeechBubble(maxWidth: CGFloat, pointsRight: Bool) -> some View {
         let isBusyThinking: Bool = {
             if case .thinking = coordinator.state { return true }
             return false
@@ -385,7 +385,7 @@ public struct KiteCursorStarView: View {
 
         ShiningCursorBubble(
             text: bodyText,
-            width: width,
+            maxWidth: maxWidth,
             pointsRight: pointsRight,
             showWaveform: coordinator.isSpeakingReply || coordinator.outputAudioLevel > 0.08 || coordinator.isDictating || isListening,
             colorSpeed: coordinator.settings.bubbleColorSpeed
@@ -440,11 +440,11 @@ public struct KiteOverlayView: View {
     }
 }
 
-// MARK: - Shining Google-Color Cursor Speech Bubble (No "Gemini" Header, Crisp White Text)
+// MARK: - HeyClicky-Style Compact Shining Cursor Speech Bubble (No "Gemini" Header, Crisp White Text)
 
 private struct ShiningCursorBubble: View {
     let text: String
-    let width: CGFloat
+    let maxWidth: CGFloat
     let pointsRight: Bool
     let showWaveform: Bool
     let colorSpeed: Double
@@ -462,27 +462,27 @@ private struct ShiningCursorBubble: View {
             let wave1 = sin(slowPhase) * 0.16
             let wave2 = cos(slowPhase * 0.78) * 0.16
 
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .top, spacing: 6) {
                 Text(displayedText.isEmpty ? text : displayedText)
-                    .font(.system(size: 13, weight: .medium, design: .rounded))
+                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
                     .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.24), radius: 2, y: 1)
-                    .lineSpacing(2.5)
-                    .lineLimit(7)
+                    .shadow(color: .black.opacity(0.24), radius: 1.5, y: 0.8)
+                    .lineSpacing(1.8)
+                    .lineLimit(5)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                     .contentTransition(.opacity)
 
                 if showWaveform {
                     Image(systemName: "waveform")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.92))
-                        .padding(.top, 2)
+                        .padding(.top, 1.5)
                 }
             }
-            .padding(.horizontal, 15)
-            .padding(.vertical, 11)
-            .frame(width: width, alignment: .leading)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7.5)
+            .frame(minWidth: 72, maxWidth: maxWidth, alignment: .leading)
+            .fixedSize(horizontal: text.count < 24, vertical: true)
             .background(
                 ZStack {
                     LinearGradient(
@@ -497,38 +497,38 @@ private struct ShiningCursorBubble: View {
                     )
 
                     RadialGradient(
-                        colors: [GoogleGeminiPalette.yellow.opacity(0.28), Color.clear],
+                        colors: [GoogleGeminiPalette.yellow.opacity(0.26), Color.clear],
                         center: UnitPoint(x: (pointsRight ? 0.24 : 0.76) + wave1 * 0.55, y: 0.82 + wave2 * 0.32),
-                        startRadius: 6,
-                        endRadius: width * 0.58
+                        startRadius: 4,
+                        endRadius: maxWidth * 0.55
                     )
 
-                    Color.black.opacity(0.18)
+                    Color.black.opacity(0.16)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .stroke(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(0.50),
-                                Color.white.opacity(0.18)
+                                Color.white.opacity(0.48),
+                                Color.white.opacity(0.16)
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
-                        lineWidth: 1.0
+                        lineWidth: 0.85
                     )
             )
-            .shadow(color: GoogleGeminiPalette.blue.opacity(0.42), radius: 16, x: 0, y: 6)
-            .shadow(color: .black.opacity(0.28), radius: 8, x: 0, y: 3)
-            .scaleEffect(appeared ? 1.0 : 0.90, anchor: pointsRight ? .topTrailing : .topLeading)
+            .shadow(color: GoogleGeminiPalette.blue.opacity(0.34), radius: 11, x: 0, y: 4)
+            .shadow(color: .black.opacity(0.24), radius: 6, x: 0, y: 2)
+            .scaleEffect(appeared ? 1.0 : 0.88, anchor: pointsRight ? .topTrailing : .topLeading)
             .opacity(appeared ? 1.0 : 0.0)
-            .animation(.spring(response: 0.28, dampingFraction: 0.84), value: displayedText.count)
+            .animation(.spring(response: 0.24, dampingFraction: 0.84), value: displayedText.count)
             .onAppear {
                 syncDisplayedText(to: text)
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.80)) {
                     appeared = true
                 }
             }

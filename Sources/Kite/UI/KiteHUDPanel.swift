@@ -283,6 +283,12 @@ public struct KiteHUDView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
+            // 3d. Compact Guided Hover-Tour Pill (only while Kite Star is gliding spot-to-spot)
+            if coordinator.isGuidedTourActive {
+                guidedTourControlCard
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
             // 4. Clean Minimal Response Card (drops below the notch capsule)
             if !coordinator.lastAssistantMessage.isEmpty
                 && !showActivityDrawer
@@ -310,6 +316,8 @@ public struct KiteHUDView: View {
         .animation(.easeOut(duration: 0.18), value: coordinator.isAutomationRunning)
         .animation(.easeOut(duration: 0.18), value: coordinator.currentWalkthroughIndex)
         .animation(.easeOut(duration: 0.18), value: coordinator.activeWalkthroughSteps.count)
+        .animation(.easeOut(duration: 0.18), value: coordinator.isGuidedTourActive)
+        .animation(.easeOut(duration: 0.18), value: coordinator.guidedTourIndex)
         .onAppear {
             isPromptFocused = true
             coordinator.noteHUDInteraction()
@@ -405,6 +413,63 @@ public struct KiteHUDView: View {
                             (coordinator.isAutomationPaused ? GoogleGeminiPalette.yellow : GoogleGeminiPalette.blue).opacity(0.45),
                             lineWidth: 1
                         )
+                )
+                .shadow(color: .black.opacity(0.32), radius: 12, y: 5)
+        )
+    }
+
+    private var guidedTourControlCard: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(GoogleGeminiPalette.blue)
+
+            Text("Spot \(coordinator.guidedTourIndex + 1)/\(max(1, coordinator.guidedTourTotal))")
+                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                .foregroundStyle(GoogleGeminiPalette.blue)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(GoogleGeminiPalette.blue.opacity(0.16)))
+
+            Text(coordinator.guidedTourCurrentTitle)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(1)
+
+            Spacer()
+
+            Button {
+                coordinator.skipToNextTourStop()
+            } label: {
+                Label("Next", systemImage: "forward.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(GoogleGeminiPalette.blue))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                coordinator.stopGuidedTour(returnToCursor: true)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(Color.white.opacity(0.08)))
+            }
+            .buttonStyle(.plain)
+            .help("Stop tour (Esc)")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.95))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .stroke(GoogleGeminiPalette.strokeGradient.opacity(0.45), lineWidth: 1)
                 )
                 .shadow(color: .black.opacity(0.32), radius: 12, y: 5)
         )

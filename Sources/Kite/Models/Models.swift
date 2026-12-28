@@ -289,6 +289,34 @@ public struct WalkthroughStep: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+public struct GuidedTourStop: Codable, Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let title: String
+    public let callout: String
+    public let point: NormalizedPoint
+    public let rect: NormalizedRect?
+
+    public init(
+        id: UUID = UUID(),
+        title: String,
+        callout: String,
+        point: NormalizedPoint,
+        rect: NormalizedRect? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.callout = callout
+        self.point = point
+        self.rect = rect
+    }
+
+    /// Natural reading dwell duration (~3.0s to 5.8s) scaled by callout word count.
+    public var dwellSeconds: Double {
+        let words = callout.split(separator: " ").count
+        return min(5.8, max(3.0, Double(words) * 0.20 + 2.0))
+    }
+}
+
 public enum DesktopActionKind: Equatable, Sendable {
     case click(point: NormalizedPoint)
     case doubleClick(point: NormalizedPoint)
@@ -312,6 +340,7 @@ public enum DesktopActionKind: Equatable, Sendable {
     case forgetMemory(query: String)
     case saveWorkflow(name: String, trigger: String, instructions: String, mode: KiteMode)
     case showWalkthrough(steps: [WalkthroughStep], summary: String)
+    case guidedTour(stops: [GuidedTourStop], summary: String)
     case wait(seconds: Double)
     case annotateBox(rect: NormalizedRect, label: String?)
     case annotateArrow(from: NormalizedPoint, to: NormalizedPoint, label: String?)
@@ -342,6 +371,8 @@ public struct DesktopAction: Identifiable, Equatable, Sendable {
             return to
         case .showWalkthrough(let steps, _):
             return steps.first?.focusPoint
+        case .guidedTour(let stops, _):
+            return stops.first?.point
         case .typeText, .pressKey, .openApp, .openURL, .insertText, .copyToClipboard,
              .createNote, .createReminder, .createCalendarEvent, .draftEmail, .revealInFinder, .runShortcut,
              .saveMemory, .forgetMemory, .saveWorkflow,
