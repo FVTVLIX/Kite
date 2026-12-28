@@ -304,8 +304,9 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             Decide intelligently how to help:
             1. **GUIDED HOVER TOUR (`guided_tour`) — BEST for screen overviews, explaining pages/UIs, reviewing work, or pointing out multiple key spots**:
                - When the user asks "what do you see on my screen?", "explain this page", "what's going on here?", "review this", or "help me navigate this":
-               - Call `guided_tour` with **2 to 4 concrete, helpful stops** pointing to the most important parts of the screen (using `element_id` from `[Interactive UI Elements]` when available, or accurate `x, y, width, height` coordinates).
-               - Kite will smoothly glide its Star over each part of the screen one by one, highlighting just that spot while showing each stop's crisp, informative 1–2 sentence `callout` in the compact cursor bubble, plus a helpful overall `summary`.
+               - Call `guided_tour` with **2 to 4 concrete, helpful stops** pointing to the most important parts of the screen.
+               - For EVERY stop, prefer `element_id` from `[Interactive UI Elements]` if listed, OR provide a tight, exact `box_2d: [ymin, xmin, ymax, xmax]` (0..1000, `[top, left, bottom, right]` tightly hugging the exact UI region/panel/button on the screenshot!).
+               - Kite will smoothly glide its Star over each part of the screen one by one, highlighting just that spot while showing each stop's crisp, informative 1–2 sentence `callout` in the compact cursor bubble, and displaying all stops + your overall `summary` in the Notch Chat so the user can ask follow-up questions or click any slide again.
             2. **DO IT (Action requests)** — If the user asks you to open an app, open a website, create a Note/Reminder/Calendar event, draft an email, reveal a file in Finder, run an Apple Shortcut, write/rewrite/insert text into their active app, copy text, click a button, scroll, or complete a workflow:
                - Prefer instant native macOS tools whenever applicable: `open_app`, `open_url`, `create_note`, `create_reminder`, `create_calendar_event`, `draft_email`, `reveal_in_finder`, `run_shortcut`, `insert_text`, `copy_to_clipboard`.
                - If the user asks you to remember/forget a preference or fact ("remember that…", "forget my…"), call `save_memory` or `forget_memory`. If they ask to save a reusable workflow/automation, call `save_workflow`.
@@ -625,6 +626,9 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                 if let elID = obj["element_id"]?.intValue,
                    let match = uiElements.first(where: { $0.id == elID }) {
                     rect = match.rect
+                } else if let boxArr = obj["box_2d"]?.arrayValue?.compactMap(\.doubleValue),
+                          let parsedBox = NormalizedRect(box2D: boxArr) {
+                    rect = parsedBox
                 } else if let x = obj["x"]?.doubleValue,
                           let y = obj["y"]?.doubleValue,
                           let w = obj["width"]?.doubleValue,
@@ -682,6 +686,13 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                     point = match.center
                 }
                 if rect == nil,
+                   let boxArr = obj["box_2d"]?.arrayValue?.compactMap(\.doubleValue),
+                   let parsedBox = NormalizedRect(box2D: boxArr),
+                   parsedBox.width > 0, parsedBox.height > 0 {
+                    rect = parsedBox
+                    point = parsedBox.center
+                }
+                if rect == nil,
                    let x = obj["x"]?.doubleValue,
                    let y = obj["y"]?.doubleValue,
                    let w = obj["width"]?.doubleValue,
@@ -712,11 +723,22 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             return DesktopAction(kind: .wait(seconds: min(max(seconds, 0.2), 10)), intent: intent)
 
         case "annotate_box", "highlight_region":
-            guard let x = args["x"]?.doubleValue,
-                  let y = args["y"]?.doubleValue,
-                  let width = args["width"]?.doubleValue,
-                  let height = args["height"]?.doubleValue else { return nil }
-            let rect = NormalizedRect(x: x, y: y, width: width, height: height)
+            let rect: NormalizedRect?
+            if let elID = args["element_id"]?.intValue,
+               let match = uiElements.first(where: { $0.id == elID }) {
+                rect = match.rect
+            } else if let boxArr = args["box_2d"]?.arrayValue?.compactMap(\.doubleValue),
+                      let parsedBox = NormalizedRect(box2D: boxArr) {
+                rect = parsedBox
+            } else if let x = args["x"]?.doubleValue,
+                      let y = args["y"]?.doubleValue,
+                      let width = args["width"]?.doubleValue,
+                      let height = args["height"]?.doubleValue {
+                rect = NormalizedRect(x: x, y: y, width: width, height: height)
+            } else {
+                rect = nil
+            }
+            guard let rect else { return nil }
             return DesktopAction(kind: .annotateBox(rect: rect, label: args["label"]?.stringValue), intent: intent)
 
         case "annotate_arrow", "point_arrow":
@@ -1073,26 +1095,28 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
         [
             [
                 "name": "annotate_box",
-                "description": "Draw ONE single focused highlight box around the specific UI element or area at the user's cursor (normalized 0..1000 coordinates). Call AT MOST ONCE per turn.",
+                "description": "Draw ONE tightly fitted highlight box around a specific UI element or area. Prefer `element_id` from `[Interactive UI Elements]` when available, or supply `box_2d: [ymin, xmin, ymax, xmax]` in 0..1000 image coordinates.",
                 "parameters": [
                     "type": "OBJECT",
                     "properties": [
-                        "x": ["type": "NUMBER"],
-                        "y": ["type": "NUMBER"],
-                        "width": ["type": "NUMBER"],
-                        "height": ["type": "NUMBER"],
-                        "label": ["type": "STRING", "description": "Short 2-5 word title for this single focused area"]
+                        "element_id": ["type": "INTEGER", "description": "Preferred: Accessibility #id from [Interactive UI Elements]"],
+                        "box_2d": [
+                            "type": "ARRAY",
+                            "items": ["type": "NUMBER"],
+                            "description": "Tight bounding box [ymin, xmin, ymax, xmax] in 0..1000 coordinates (top, left, bottom, right)"
+                        ],
+                        "label": ["type": "STRING", "description": "Short 2-5 word title for this focused area"]
                     ],
-                    "required": ["x", "y", "width", "height"]
+                    "required": ["label"]
                 ]
             ],
             [
                 "name": "guided_tour",
-                "description": "Smoothly glide the Kite Star across 2 to 4 relevant parts of the screen one by one, hovering over each spot with a single subtle highlight while showing a crisp, genuinely helpful 1–2 sentence callout in the compact cursor bubble. Ideal for explaining screens, reviewing work, or guiding the user visually.",
+                "description": "Smoothly glide the Kite Star across 2 to 4 relevant parts of the screen one by one, hovering over each spot with a tightly fitted highlight box while showing a crisp, genuinely helpful 1–2 sentence callout in the compact cursor bubble. Use `element_id` when listed, or tight `box_2d: [ymin, xmin, ymax, xmax]` coordinates (0..1000).",
                 "parameters": [
                     "type": "OBJECT",
                     "properties": [
-                        "summary": ["type": "STRING", "description": "Helpful 2–3 sentence overall takeaway shown in the response card"],
+                        "summary": ["type": "STRING", "description": "Helpful 2–3 sentence overall takeaway shown in the Notch Chat"],
                         "stops": [
                             "type": "ARRAY",
                             "items": [
@@ -1100,11 +1124,12 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                                 "properties": [
                                     "title": ["type": "STRING", "description": "Short 2–4 word spot label"],
                                     "callout": ["type": "STRING", "description": "Crisp, informative 1–2 sentence insight shown in the cursor bubble while hovering here"],
-                                    "element_id": ["type": "INTEGER", "description": "Optional Accessibility #id from [Interactive UI Elements]"],
-                                    "x": ["type": "NUMBER", "description": "Normalized 0..1000 left (or center x if width/height omitted)"],
-                                    "y": ["type": "NUMBER", "description": "Normalized 0..1000 top (or center y if width/height omitted)"],
-                                    "width": ["type": "NUMBER"],
-                                    "height": ["type": "NUMBER"]
+                                    "element_id": ["type": "INTEGER", "description": "Preferred: Accessibility #id from [Interactive UI Elements]"],
+                                    "box_2d": [
+                                        "type": "ARRAY",
+                                        "items": ["type": "NUMBER"],
+                                        "description": "Tight bounding box [ymin, xmin, ymax, xmax] in 0..1000 coordinates (top, left, bottom, right)"
+                                    ]
                                 ],
                                 "required": ["title", "callout"]
                             ]
@@ -1115,7 +1140,7 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             ],
             [
                 "name": "show_walkthrough",
-                "description": "Present an interactive step-by-step visual walkthrough (shown one clean highlighted step + directional arrow at a time) when the user asks 'walk me through…' or 'show me how step by step'.",
+                "description": "Present an interactive step-by-step visual walkthrough (shown one clean highlighted step + directional arrow at a time) when the user asks 'walk me through…' or 'show me how step by step'. Use `element_id` or tight `box_2d: [ymin, xmin, ymax, xmax]` (0..1000).",
                 "parameters": [
                     "type": "OBJECT",
                     "properties": [
@@ -1127,11 +1152,12 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                                 "properties": [
                                     "title": ["type": "STRING", "description": "Short 2-5 word step title"],
                                     "detail": ["type": "STRING", "description": "Clear 1-2 sentence instruction for this step"],
-                                    "element_id": ["type": "INTEGER", "description": "Optional Accessibility #id from [Interactive UI Elements]"],
-                                    "x": ["type": "NUMBER"],
-                                    "y": ["type": "NUMBER"],
-                                    "width": ["type": "NUMBER"],
-                                    "height": ["type": "NUMBER"]
+                                    "element_id": ["type": "INTEGER", "description": "Preferred: Accessibility #id from [Interactive UI Elements]"],
+                                    "box_2d": [
+                                        "type": "ARRAY",
+                                        "items": ["type": "NUMBER"],
+                                        "description": "Tight bounding box [ymin, xmin, ymax, xmax] in 0..1000 coordinates (top, left, bottom, right)"
+                                    ]
                                 ],
                                 "required": ["title", "detail"]
                             ]

@@ -40,7 +40,8 @@ public final class OverlayWindowController {
             guard let panel = self?.hudPanel, panel.isVisible else { return nil }
             var frame = panel.frame
             // The notch capsule lives at the TOP of the 360pt panel; keep lower transparent space click-through
-            if self?.coordinator.lastAssistantMessage.isEmpty == true
+            if self?.coordinator.chatMessages.isEmpty == true
+                && self?.coordinator.lastAssistantMessage.isEmpty == true
                 && self?.coordinator.pendingConfirmation == nil
                 && self?.coordinator.isAutomationRunning == false
                 && self?.coordinator.isGuidedTourActive == false
@@ -250,6 +251,8 @@ public final class OverlayWindowController {
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let hosting = NSHostingView(rootView: KiteOverlayView(coordinator: coordinator))
         hosting.sizingOptions = []
+        // Critical: disable macOS safe-area insets (notch / menu bar) so (0,0) aligns pixel-for-pixel with ScreenCaptureKit!
+        hosting.safeAreaRegions = []
         win.contentView = hosting
         self.overlayWindow = win
     }
@@ -257,7 +260,7 @@ public final class OverlayWindowController {
     private func ensureHUDPanel(on screen: NSScreen) {
         guard hudPanel == nil else { return }
         let panel = KiteFloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 380),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 520),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -300,7 +303,7 @@ public final class OverlayWindowController {
         let full = screen.frame
         let visible = screen.visibleFrame
         let width: CGFloat = 520
-        let height: CGFloat = 380
+        let height: CGFloat = 520
 
         let x = full.midX - width / 2
         // Detect physical MacBook notch (auxiliary top-left & top-right safe areas exist around the notch)

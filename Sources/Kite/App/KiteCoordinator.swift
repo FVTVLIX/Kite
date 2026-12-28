@@ -93,6 +93,11 @@ public final class KiteCoordinator: ObservableObject {
     @Published public var guidedTourTotal: Int = 0
     @Published public var guidedTourCurrentTitle: String = ""
 
+    // Contextual Multi-Turn Notch Chat
+    @Published public var chatMessages: [KiteChatMessage] = []
+    @Published public var isChatExpanded: Bool = true
+    @Published public var activeHighlightedSlideID: UUID?
+
     // Milestone 6: In-App GitHub Release Update Checker
     @Published public var updateStatus: UpdateCheckStatus = .idle
 
@@ -161,6 +166,8 @@ public final class KiteCoordinator: ObservableObject {
     private var pauseContinuation: CheckedContinuation<Void, Never>?
     private var stepOnceRequested: Bool = false
     private var activeWalkthroughDisplayBounds: CGRect?
+    private var lastCaptureDisplayBounds: CGRect?
+    private var activeAssistantMessageID: UUID?
     private var trailCleanupTimer: Timer?
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
@@ -327,10 +334,12 @@ public final class KiteCoordinator: ObservableObject {
     }
 
     /// Auto-hides the Top-Notch HUD capsule after inactivity when idle.
+    /// Keeps active chat conversations open longer (and never erases chat history on hide!).
     public func scheduleHUDAutoHide() {
         hudAutoHideTask?.cancel()
         guard isSummoned, settings.hudAutoHideSeconds > 0 else { return }
-        let delay = max(4.0, settings.hudAutoHideSeconds)
+        let base = max(4.0, settings.hudAutoHideSeconds)
+        let delay = (!chatMessages.isEmpty && isChatExpanded) ? max(base * 3.0, 35.0) : base
         hudAutoHideTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }
@@ -432,11 +441,12 @@ public final class KiteCoordinator: ObservableObject {
         guidedTourIndex = 0
         isStarAnchoredToTarget = true
         anchorStartMouseLocation = NSEvent.mouseLocation
+        if let displayBounds { lastCaptureDisplayBounds = displayBounds }
 
-        if !summary.isEmpty {
-            lastAssistantMessage = summary
-            appendLog(.gemini, summary)
-        }
+        let displaySummary = summary.isEmpty ? "Here's what stands out on your screen:" : summary
+        lastAssistantMessage = displaySummary
+        upsertAssistantChatMessage(text: displaySummary, tourStops: stops)
+        appendLog(.gemini, displaySummary)
 
         guidedTourTask = Task { [weak self] in
             guard let self else { return }
@@ -444,6 +454,7 @@ public final class KiteCoordinator: ObservableObject {
                 if Task.isCancelled { break }
                 self.guidedTourIndex = idx
                 self.guidedTourCurrentTitle = stop.title
+                self.activeHighlightedSlideID = stop.id
 
                 // Position the star right beside the spot (without covering the content itself)
                 let perch: NormalizedPoint
@@ -500,6 +511,7 @@ public final class KiteCoordinator: ObservableObject {
                 await self.glideCompanion(to: home, duration: 0.28, displayBounds: nil)
             }
             self.isStarAnchoredToTarget = false
+            self.activeHighlightedSlideID = nil
             self.anchorStartMouseLocation = nil
             self.onStarScreenPointChanged?(self.currentStarScreenPoint())
             self.state = self.isSummoned ? .summoned : (self.isStarVisible ? .summoned : .dormant)
@@ -572,6 +584,11 @@ public final class KiteCoordinator: ObservableObject {
             lastAssistantMessage = summary
             appendLog(.gemini, summary)
         }
+        if let displayBounds { lastCaptureDisplayBounds = displayBounds }
+        upsertAssistantChatMessage(
+            text: summary.isEmpty ? "Walkthrough ready (\(steps.count) steps)" : summary,
+            walkthroughSteps: steps
+        )
         presentCurrentWalkthroughStep()
     }
 
@@ -641,23 +658,160 @@ public final class KiteCoordinator: ObservableObject {
 
     public func dismissResponseCard() {
         talkBackEngine.stop()
-        lastAssistantMessage = ""
+        isChatExpanded = false
         cursorBubbleText = ""
         if case .guiding = state, annotations.isEmpty {
             state = .summoned
         }
     }
 
-    public func resetGuideConversation() {
+    public func startNewChat() {
         talkBackEngine.stop()
+        stopGuidedTour(returnToCursor: true)
+        activeWalkthroughSteps.removeAll()
+        currentWalkthroughIndex = 0
+        activeHighlightedSlideID = nil
+        activeAssistantMessageID = nil
+        chatMessages.removeAll()
         guideHistory.removeAll()
         lastAssistantMessage = ""
         cursorBubbleText = ""
         selectedRegion = nil
         annotations.removeAll()
+        isChatExpanded = true
         if isSummoned && !isLiveSessionActive {
             state = .summoned
         }
+    }
+
+    public func resetGuideConversation() {
+        startNewChat()
+    }
+
+    private func beginUserTurnInChat(_ text: String) {
+        activeAssistantMessageID = nil
+        isChatExpanded = true
+        chatMessages.append(KiteChatMessage(role: .user, text: text))
+        if chatMessages.count > 40 {
+            chatMessages.removeFirst(chatMessages.count - 40)
+        }
+    }
+
+    private func upsertAssistantChatMessage(
+        text: String,
+        tourStops: [GuidedTourStop]? = nil,
+        walkthroughSteps: [WalkthroughStep]? = nil,
+        highlightRect: NormalizedRect? = nil,
+        highlightLabel: String? = nil
+    ) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let activeID = activeAssistantMessageID,
+           let idx = chatMessages.firstIndex(where: { $0.id == activeID }) {
+            if !trimmed.isEmpty { chatMessages[idx].text = text }
+            if let tourStops { chatMessages[idx].tourStops = tourStops }
+            if let walkthroughSteps { chatMessages[idx].walkthroughSteps = walkthroughSteps }
+            if let highlightRect { chatMessages[idx].highlightRect = highlightRect }
+            if let highlightLabel { chatMessages[idx].highlightLabel = highlightLabel }
+        } else {
+            let msg = KiteChatMessage(
+                role: .assistant,
+                text: text,
+                tourStops: tourStops ?? [],
+                walkthroughSteps: walkthroughSteps ?? [],
+                highlightRect: highlightRect,
+                highlightLabel: highlightLabel
+            )
+            activeAssistantMessageID = msg.id
+            chatMessages.append(msg)
+            if chatMessages.count > 40 {
+                chatMessages.removeFirst(chatMessages.count - 40)
+            }
+        }
+        isChatExpanded = true
+    }
+
+    /// Formats recent multi-turn chat messages (including slide/spot details) as context for follow-up questions.
+    public func buildConversationContext(maxMessages: Int = 10) -> [String] {
+        // Exclude the just-appended user turn (already sent as User Goal) and empty streaming placeholders
+        let prior = chatMessages.dropLast(1).suffix(maxMessages)
+        var lines: [String] = []
+        for msg in prior {
+            let prefix = msg.role == .user ? "User" : "Kite"
+            var body = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !msg.tourStops.isEmpty {
+                let stopsSummary = msg.tourStops.enumerated()
+                    .map { "[\($0.offset + 1) \($0.element.title): \($0.element.callout)]" }
+                    .joined(separator: " ")
+                body = body.isEmpty ? stopsSummary : "\(body) | Slides: \(stopsSummary)"
+            }
+            if !body.isEmpty {
+                lines.append("\(prefix): \(body.prefix(320))")
+            }
+        }
+        return lines
+    }
+
+    /// Re-focuses any slide/spot from a past or active Guided Tour directly from the Notch Chat!
+    public func focusTourStop(_ stop: GuidedTourStop) {
+        cancelAutoHideTimers()
+        stopGuidedTour(returnToCursor: false)
+        activeHighlightedSlideID = stop.id
+        isStarAnchoredToTarget = true
+        anchorStartMouseLocation = NSEvent.mouseLocation
+        annotations.removeAll()
+
+        let perch: NormalizedPoint
+        if let rect = stop.rect {
+            let preferRight = rect.x + rect.width < 760
+            let px = preferRight ? min(rect.x + rect.width + 18, 955) : max(rect.x - 18, 45)
+            let py = min(max(rect.y + min(rect.height * 0.35, 36), 44), 920)
+            perch = NormalizedPoint(x: px, y: py)
+            annotations = [OverlayAnnotation(kind: .box, rect: rect, label: stop.title)]
+        } else {
+            perch = NormalizedPoint(
+                x: min(max(stop.point.x + 18, 42), 950),
+                y: min(max(stop.point.y - 10, 42), 920)
+            )
+            spawnClickRipple(at: stop.point)
+        }
+
+        cursorBubbleText = stop.callout
+        state = .guiding(stop.title)
+        let bounds = lastCaptureDisplayBounds
+        Task { [weak self] in
+            await self?.glideCompanion(to: perch, duration: 0.34, displayBounds: bounds)
+        }
+        scheduleBubbleAutoHide(for: stop.callout, isQuickActionCompletion: false)
+    }
+
+    /// Re-focuses any single highlight box attached to a chat message!
+    public func focusHighlight(rect: NormalizedRect, label: String?) {
+        cancelAutoHideTimers()
+        stopGuidedTour(returnToCursor: false)
+        isStarAnchoredToTarget = true
+        anchorStartMouseLocation = NSEvent.mouseLocation
+        annotations = [OverlayAnnotation(kind: .box, rect: rect, label: label)]
+        let perch = NormalizedPoint(
+            x: min(rect.x + rect.width + 18, 955),
+            y: min(max(rect.y + min(rect.height * 0.35, 36), 44), 920)
+        )
+        if let label, !label.isEmpty {
+            cursorBubbleText = label
+            state = .guiding(label)
+        }
+        let bounds = lastCaptureDisplayBounds
+        Task { [weak self] in
+            await self?.glideCompanion(to: perch, duration: 0.34, displayBounds: bounds)
+        }
+    }
+
+    /// Re-focuses any step from a Walkthrough directly from the Notch Chat!
+    public func focusWalkthroughStep(at index: Int, in steps: [WalkthroughStep]) {
+        guard index >= 0, index < steps.count else { return }
+        activeWalkthroughSteps = steps
+        currentWalkthroughIndex = index
+        activeWalkthroughDisplayBounds = lastCaptureDisplayBounds
+        presentCurrentWalkthroughStep()
     }
 
     public func toggleSpeakCurrentResponse() {
@@ -847,8 +1001,8 @@ public final class KiteCoordinator: ObservableObject {
         let trimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         promptText = ""
-        lastAssistantMessage = ""
         cursorBubbleText = ""
+        beginUserTurnInChat(trimmed)
 
         // Check custom saved workflows first (exact trigger, /trigger, or "trigger: extra")
         if let match = MemoryAndWorkflowStore.matchWorkflow(for: trimmed, in: memoryStore.workflows) {
@@ -1077,6 +1231,7 @@ public final class KiteCoordinator: ObservableObject {
                     overrideCursorPoint: focusCursor,
                     highlightRegion: regionToUse
                 )
+                self.lastCaptureDisplayBounds = snapshot.displayBounds
                 try Task.checkCancellation()
 
                 self.state = .thinking("Thinking…")
@@ -1084,13 +1239,14 @@ public final class KiteCoordinator: ObservableObject {
                     goal: goal,
                     mode: .guide,
                     snapshot: snapshot,
-                    history: self.guideHistory,
+                    history: self.buildConversationContext(),
                     settings: self.settings,
                     memoryContext: self.activeMemoryContext(),
                     onTextUpdate: { [weak self] partial in
                         Task { @MainActor [weak self] in
                             self?.cursorBubbleText = partial
                             self?.lastAssistantMessage = partial
+                            self?.upsertAssistantChatMessage(text: partial)
                         }
                     }
                 )
@@ -1159,6 +1315,11 @@ public final class KiteCoordinator: ObservableObject {
 
                 self.lastAssistantMessage = summaryText
                 self.cursorBubbleText = summaryText
+                self.upsertAssistantChatMessage(
+                    text: summaryText,
+                    highlightRect: self.annotations.first?.rect,
+                    highlightLabel: focusedLabel
+                )
                 self.appendLog(.gemini, summaryText)
                 self.guideHistory.append("User: \(goal) → Gemini: \(summaryText.prefix(240))")
                 if self.guideHistory.count > 8 {
@@ -1200,7 +1361,7 @@ public final class KiteCoordinator: ObservableObject {
 
         activeTask = Task { [weak self] in
             guard let self else { return }
-            var history: [String] = []
+            var history: [String] = self.buildConversationContext()
             self.isAutomationRunning = true
             self.isAutomationPaused = false
             self.stepOnceRequested = false
@@ -1235,6 +1396,7 @@ public final class KiteCoordinator: ObservableObject {
                         overrideCursorPoint: step == 1 ? focusCursor : nil,
                         highlightRegion: step == 1 ? initialRegion : nil
                     )
+                    self.lastCaptureDisplayBounds = snapshot.displayBounds
                     try Task.checkCancellation()
 
                     let turn = try await self.computerUseAgent.streamNextActions(
@@ -1248,6 +1410,7 @@ public final class KiteCoordinator: ObservableObject {
                             Task { @MainActor [weak self] in
                                 self?.cursorBubbleText = partial
                                 self?.lastAssistantMessage = partial
+                                self?.upsertAssistantChatMessage(text: partial)
                             }
                         }
                     )
@@ -1257,6 +1420,7 @@ public final class KiteCoordinator: ObservableObject {
                     if !turn.text.isEmpty {
                         self.lastAssistantMessage = turn.text
                         self.cursorBubbleText = turn.text
+                        self.upsertAssistantChatMessage(text: turn.text)
                         self.appendLog(.gemini, turn.text)
                     }
 
@@ -1281,6 +1445,7 @@ public final class KiteCoordinator: ObservableObject {
                         if !replyText.isEmpty {
                             self.lastAssistantMessage = replyText
                             self.cursorBubbleText = replyText
+                            self.upsertAssistantChatMessage(text: replyText)
                             self.appendLog(.gemini, replyText)
                         }
                         if self.settings.speakResponsesAloud && !replyText.isEmpty {
@@ -1320,6 +1485,11 @@ public final class KiteCoordinator: ObservableObject {
                         if case .finish(let summary) = action.kind {
                             self.lastAssistantMessage = summary
                             self.cursorBubbleText = summary
+                            self.upsertAssistantChatMessage(
+                                text: summary,
+                                highlightRect: focusedBoxRect,
+                                highlightLabel: focusedBoxLabel
+                            )
                             self.appendLog(.gemini, summary)
                             if self.settings.speakResponsesAloud {
                                 self.talkBackEngine.speak(summary)
@@ -1343,6 +1513,7 @@ public final class KiteCoordinator: ObservableObject {
                                 let msg = !turn.text.isEmpty ? turn.text : localResult
                                 self.lastAssistantMessage = msg
                                 self.cursorBubbleText = msg
+                                self.upsertAssistantChatMessage(text: msg)
                                 self.appendLog(.gemini, msg)
                                 self.state = .summoned
                                 self.scheduleBubbleAutoHide(for: msg, isQuickActionCompletion: true)
@@ -1395,6 +1566,7 @@ public final class KiteCoordinator: ObservableObject {
                                 let msg = !turn.text.isEmpty ? turn.text : (actionResult ?? action.intent)
                                 self.lastAssistantMessage = msg
                                 self.cursorBubbleText = msg
+                                self.upsertAssistantChatMessage(text: msg)
                                 self.appendLog(.gemini, msg)
                                 self.state = .summoned
                                 self.scheduleBubbleAutoHide(for: msg, isQuickActionCompletion: true)
@@ -1442,7 +1614,18 @@ public final class KiteCoordinator: ObservableObject {
                             let finalAnswer = !fallback.isEmpty ? fallback : (focusedBoxLabel ?? "Analyzed what's on your screen.")
                             self.lastAssistantMessage = finalAnswer
                             self.cursorBubbleText = finalAnswer
+                            self.upsertAssistantChatMessage(
+                                text: finalAnswer,
+                                highlightRect: focusedBoxRect,
+                                highlightLabel: focusedBoxLabel
+                            )
                             self.appendLog(.gemini, finalAnswer)
+                        } else if let focusedBoxRect {
+                            self.upsertAssistantChatMessage(
+                                text: self.lastAssistantMessage,
+                                highlightRect: focusedBoxRect,
+                                highlightLabel: focusedBoxLabel
+                            )
                         }
                         if self.settings.speakResponsesAloud && !self.lastAssistantMessage.isEmpty {
                             self.talkBackEngine.speak(self.lastAssistantMessage)

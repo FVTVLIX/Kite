@@ -289,15 +289,43 @@ public struct KiteHUDView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            // 4. Clean Minimal Response Card (drops below the notch capsule)
-            if !coordinator.lastAssistantMessage.isEmpty
-                && !showActivityDrawer
-                && coordinator.activeWalkthroughSteps.isEmpty {
-                responseCard
-                    .onHover { hovering in
-                        coordinator.setHUDHovered(hovering || isHoveringHUD)
+            // 4. Contextual Multi-Turn Notch Chat Window (with clickable Tour Slides & Walkthrough Steps!)
+            if !coordinator.chatMessages.isEmpty && !showActivityDrawer {
+                if coordinator.isChatExpanded {
+                    notchChatCard
+                        .onHover { hovering in
+                            coordinator.setHUDHovered(hovering || isHoveringHUD)
+                        }
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                } else {
+                    Button {
+                        coordinator.noteHUDInteraction()
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            coordinator.isChatExpanded = true
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "bubble.left.and.bubble.right.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(GoogleGeminiPalette.blue)
+                            Text("Show Chat (\(coordinator.chatMessages.count))")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.85))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.5))
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule()
+                                .fill(Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.94))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.8))
+                        )
                     }
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .buttonStyle(.plain)
+                    .transition(.opacity)
+                }
             }
 
             // 5. Optional Activity Log Drawer
@@ -308,10 +336,11 @@ public struct KiteHUDView: View {
 
             Spacer(minLength: 0)
         }
-        .frame(width: 500, height: 360, alignment: .top)
+        .frame(width: 500, height: 500, alignment: .top)
         .padding(10)
         .animation(.easeOut(duration: 0.16), value: hasPromptText)
-        .animation(.easeOut(duration: 0.18), value: coordinator.lastAssistantMessage)
+        .animation(.easeOut(duration: 0.18), value: coordinator.chatMessages.count)
+        .animation(.easeOut(duration: 0.18), value: coordinator.isChatExpanded)
         .animation(.easeOut(duration: 0.18), value: coordinator.pendingConfirmation != nil)
         .animation(.easeOut(duration: 0.18), value: coordinator.isAutomationRunning)
         .animation(.easeOut(duration: 0.18), value: coordinator.currentWalkthroughIndex)
@@ -558,87 +587,293 @@ public struct KiteHUDView: View {
         )
     }
 
-    private var responseCard: some View {
+    private var notchChatCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ScrollView {
-                Text(coordinator.lastAssistantMessage)
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.93))
-                    .lineSpacing(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-            }
-            .frame(maxHeight: 145)
+            // Compact Chat Header
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(GoogleGeminiPalette.blue)
+                Text("Chat")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.86))
 
-            HStack(spacing: 10) {
-                if !coordinator.activeTargetAppName.isEmpty {
+                Spacer()
+
+                if !coordinator.lastAssistantMessage.isEmpty && !coordinator.activeTargetAppName.isEmpty {
                     Button {
                         coordinator.insertLastResponseIntoActiveApp()
                     } label: {
                         Label("Insert", systemImage: "text.insert")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.88))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3.5)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
                             .background(Capsule().fill(Color.white.opacity(0.09)))
                     }
                     .buttonStyle(.plain)
-                    .help("Insert response into \(coordinator.activeTargetAppName)")
+                    .help("Insert latest reply into \(coordinator.activeTargetAppName)")
+                }
+
+                if !coordinator.lastAssistantMessage.isEmpty {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(coordinator.lastAssistantMessage, forType: .string)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.68))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Copy latest reply")
+
+                    Button {
+                        coordinator.toggleSpeakCurrentResponse()
+                    } label: {
+                        Image(systemName: coordinator.isSpeakingReply ? "speaker.wave.3.fill" : "speaker.wave.2")
+                            .font(.system(size: 11))
+                            .foregroundStyle(coordinator.isSpeakingReply ? GoogleGeminiPalette.blue : .white.opacity(0.68))
+                    }
+                    .buttonStyle(.plain)
+                    .help(coordinator.isSpeakingReply ? "Stop reading" : "Read aloud")
+                }
+
+                if !coordinator.annotations.isEmpty {
+                    Button {
+                        coordinator.clearAnnotations()
+                    } label: {
+                        Image(systemName: "viewfinder.circle")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(GoogleGeminiPalette.blue)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear on-screen highlight")
                 }
 
                 Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(coordinator.lastAssistantMessage, forType: .string)
+                    coordinator.startNewChat()
                 } label: {
-                    Label("Copy", systemImage: "doc.on.doc")
-                        .font(.system(size: 11, weight: .medium))
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.white.opacity(0.72))
                 }
                 .buttonStyle(.plain)
+                .help("New Chat")
 
                 Button {
-                    coordinator.toggleSpeakCurrentResponse()
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        coordinator.isChatExpanded = false
+                    }
                 } label: {
-                    Image(systemName: coordinator.isSpeakingReply ? "speaker.wave.3.fill" : "speaker.wave.2")
-                        .font(.system(size: 11))
-                        .foregroundStyle(coordinator.isSpeakingReply ? GoogleGeminiPalette.blue : .white.opacity(0.65))
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.55))
                 }
                 .buttonStyle(.plain)
-                .help(coordinator.isSpeakingReply ? "Stop reading" : "Read aloud")
+                .help("Collapse chat")
+            }
 
-                Spacer()
+            Divider().overlay(Color.white.opacity(0.10))
 
-                if !coordinator.annotations.isEmpty {
-                    Button("Clear Highlight") {
-                        coordinator.clearAnnotations()
+            // Scrollable Multi-Turn Conversation with Persistent Clickable Slides
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(coordinator.chatMessages) { msg in
+                            chatMessageBubble(msg)
+                                .id(msg.id)
+                        }
                     }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.65))
+                    .padding(.vertical, 2)
+                }
+                .frame(maxHeight: 295)
+                .onChange(of: coordinator.chatMessages.count) { _, _ in
+                    if let lastID = coordinator.chatMessages.last?.id {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo(lastID, anchor: .bottom)
+                        }
+                    }
+                }
+                .onChange(of: coordinator.chatMessages.last?.text) { _, _ in
+                    if let lastID = coordinator.chatMessages.last?.id {
+                        proxy.scrollTo(lastID, anchor: .bottom)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.96))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(Color.white.opacity(0.13), lineWidth: 0.9)
+                )
+                .shadow(color: .black.opacity(0.38), radius: 18, y: 8)
+        )
+    }
+
+    @ViewBuilder
+    private func chatMessageBubble(_ msg: KiteChatMessage) -> some View {
+        if msg.role == .user {
+            HStack {
+                Spacer(minLength: 48)
+                Text(msg.text)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(GoogleGeminiPalette.blue.opacity(0.88))
+                    )
+                    .textSelection(.enabled)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 7) {
+                if !msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(msg.text)
+                        .font(.system(size: 12.5, weight: .regular))
+                        .foregroundStyle(.white.opacity(0.93))
+                        .lineSpacing(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+
+                // Single highlight chip (click to re-highlight & glide Star there!)
+                if let rect = msg.highlightRect, msg.tourStops.isEmpty, msg.walkthroughSteps.isEmpty {
+                    Button {
+                        coordinator.focusHighlight(rect: rect, label: msg.highlightLabel)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "scope")
+                                .font(.system(size: 10))
+                            Text(msg.highlightLabel ?? "Show Highlight")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(GoogleGeminiPalette.blue)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(GoogleGeminiPalette.blue.opacity(0.15)))
+                    }
                     .buttonStyle(.plain)
                 }
 
-                Button {
-                    coordinator.dismissResponseCard()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.5))
+                // Persistent Clickable Tour Slides — ALL stops remain visible and clickable!
+                if !msg.tourStops.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(Array(msg.tourStops.enumerated()), id: \.element.id) { idx, stop in
+                            let isActive = coordinator.activeHighlightedSlideID == stop.id
+                            Button {
+                                coordinator.noteHUDInteraction()
+                                coordinator.focusTourStop(stop)
+                            } label: {
+                                HStack(alignment: .top, spacing: 8) {
+                                    Text("\(idx + 1)")
+                                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 18, height: 18)
+                                        .background(
+                                            Circle().fill(isActive ? GoogleGeminiPalette.blue : Color.white.opacity(0.16))
+                                        )
+                                        .padding(.top, 1)
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(stop.title)
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                        Text(stop.callout)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.white.opacity(0.78))
+                                            .lineLimit(3)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+
+                                    Spacer(minLength: 4)
+
+                                    Image(systemName: isActive ? "sparkles" : "arrow.up.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(isActive ? GoogleGeminiPalette.blue : .white.opacity(0.4))
+                                        .padding(.top, 3)
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .fill(isActive ? GoogleGeminiPalette.blue.opacity(0.18) : Color.white.opacity(0.05))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                                .stroke(isActive ? GoogleGeminiPalette.blue.opacity(0.65) : Color.white.opacity(0.08), lineWidth: 0.9)
+                                        )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
-                .help("Dismiss")
+
+                // Persistent Clickable Walkthrough Steps — ALL steps remain visible and clickable!
+                if !msg.walkthroughSteps.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(Array(msg.walkthroughSteps.enumerated()), id: \.element.id) { idx, step in
+                            let isActive = !coordinator.activeWalkthroughSteps.isEmpty && coordinator.currentWalkthroughIndex == idx
+                            Button {
+                                coordinator.noteHUDInteraction()
+                                coordinator.focusWalkthroughStep(at: idx, in: msg.walkthroughSteps)
+                            } label: {
+                                HStack(alignment: .top, spacing: 8) {
+                                    Text("\(step.stepNumber)")
+                                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 18, height: 18)
+                                        .background(
+                                            Circle().fill(isActive ? GoogleGeminiPalette.green : Color.white.opacity(0.16))
+                                        )
+                                        .padding(.top, 1)
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(step.title)
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                        Text(step.detail)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.white.opacity(0.78))
+                                            .lineLimit(3)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+
+                                    Spacer(minLength: 4)
+
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(isActive ? GoogleGeminiPalette.green : .white.opacity(0.4))
+                                        .padding(.top, 3)
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .fill(isActive ? GoogleGeminiPalette.green.opacity(0.16) : Color.white.opacity(0.05))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                                .stroke(isActive ? GoogleGeminiPalette.green.opacity(0.6) : Color.white.opacity(0.08), lineWidth: 0.9)
+                                        )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
             }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(Color.white.opacity(0.06))
+            )
+            .padding(.trailing, 18)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.95))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(Color.white.opacity(0.12), lineWidth: 0.9)
-                )
-                .shadow(color: .black.opacity(0.36), radius: 16, y: 6)
-        )
     }
 
     private var activityDrawerCard: some View {

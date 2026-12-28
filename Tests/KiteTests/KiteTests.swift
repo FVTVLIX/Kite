@@ -775,4 +775,70 @@ final class KiteTests: XCTestCase {
         XCTAssertFalse(coord.isAutopilotActive)
         XCTAssertTrue(coord.annotations.isEmpty)
     }
+
+    @MainActor
+    func testBox2DGroundingAndContextualNotchChatWithPersistentSlides() {
+        // Verify Gemini native box_2d [ymin, xmin, ymax, xmax] -> NormalizedRect
+        let parsed = NormalizedRect(box2D: [100, 200, 350, 650])
+        XCTAssertEqual(parsed, NormalizedRect(x: 200, y: 100, width: 450, height: 250))
+
+        let boxAction = GeminiComputerUseAgent.parseFunctionCall(
+            name: "annotate_box",
+            args: [
+                "box_2d": .array([.number(120), .number(80), .number(220), .number(380)]),
+                "label": .string("Search Bar")
+            ]
+        )
+        XCTAssertEqual(
+            boxAction?.kind,
+            .annotateBox(rect: NormalizedRect(x: 80, y: 120, width: 300, height: 100), label: "Search Bar")
+        )
+
+        let tourAction = GeminiComputerUseAgent.parseFunctionCall(
+            name: "guided_tour",
+            args: [
+                "summary": .string("Overview of your dashboard"),
+                "stops": .array([
+                    .object([
+                        "title": .string("Sidebar"),
+                        "callout": .string("Switch workspaces from the left sidebar."),
+                        "box_2d": .array([.number(60), .number(10), .number(900), .number(180)])
+                    ]),
+                    .object([
+                        "title": .string("Deploy Button"),
+                        "callout": .string("Triggers a fresh production build."),
+                        "box_2d": .array([.number(40), .number(820), .number(90), .number(960)])
+                    ])
+                ])
+            ]
+        )
+        guard case .guidedTour(let stops, let summary) = tourAction?.kind else {
+            return XCTFail("Expected .guidedTour")
+        }
+        XCTAssertEqual(stops[0].rect, NormalizedRect(x: 10, y: 60, width: 170, height: 840))
+        XCTAssertEqual(stops[1].rect, NormalizedRect(x: 820, y: 40, width: 140, height: 50))
+
+        // Verify persistent slides inside Notch Chat + multi-turn conversation context + clickable replay
+        let coord = KiteCoordinator()
+        coord.chatMessages.append(KiteChatMessage(role: .user, text: "What's on my screen?"))
+        coord.startGuidedTour(stops, summary: summary)
+        XCTAssertEqual(coord.chatMessages.count, 2)
+        XCTAssertEqual(coord.chatMessages.last?.tourStops.count, 2)
+
+        // Add follow-up question and verify prior turns + slide details are included in conversation context
+        coord.chatMessages.append(KiteChatMessage(role: .user, text: "Tell me more about the Deploy Button"))
+        let contextLines = coord.buildConversationContext()
+        XCTAssertTrue(contextLines.contains(where: { $0.contains("What's on my screen?") }))
+        XCTAssertTrue(contextLines.contains(where: { $0.contains("Deploy Button") }))
+
+        // Clicking an earlier slide re-focuses & re-highlights that exact spot
+        coord.focusTourStop(stops[0])
+        XCTAssertEqual(coord.activeHighlightedSlideID, stops[0].id)
+        XCTAssertEqual(coord.annotations.first?.rect, stops[0].rect)
+        XCTAssertEqual(coord.cursorBubbleText, stops[0].callout)
+
+        coord.startNewChat()
+        XCTAssertTrue(coord.chatMessages.isEmpty)
+        XCTAssertTrue(coord.annotations.isEmpty)
+    }
 }

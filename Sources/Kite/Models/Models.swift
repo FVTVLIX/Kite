@@ -201,7 +201,26 @@ public struct NormalizedRect: Codable, Equatable, Sendable {
     }
 
     public init(ymin: Double, xmin: Double, ymax: Double, xmax: Double) {
-        self.init(x: xmin, y: ymin, width: max(0, xmax - xmin), height: max(0, ymax - ymin))
+        let top = min(ymin, ymax)
+        let bottom = max(ymin, ymax)
+        let left = min(xmin, xmax)
+        let right = max(xmin, xmax)
+        self.init(x: left, y: top, width: max(0, right - left), height: max(0, bottom - top))
+    }
+
+    /// Initializes from Gemini's native 0..1000 `[ymin, xmin, ymax, xmax]` bounding box array.
+    public init?(box2D: [Double]) {
+        guard box2D.count == 4 else { return nil }
+        self.init(ymin: box2D[0], xmin: box2D[1], ymax: box2D[2], xmax: box2D[3])
+    }
+
+    public var box2D: [Int] {
+        [
+            Int(y.rounded()),
+            Int(x.rounded()),
+            Int((y + height).rounded()),
+            Int((x + width).rounded())
+        ]
     }
 
     public var center: NormalizedPoint {
@@ -477,6 +496,45 @@ public struct ScreenContextSnapshot: Sendable {
             lines.append(axSection)
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+// MARK: - Contextual Notch Chat Message (with Persistent Clickable Slides/Steps)
+
+public struct KiteChatMessage: Identifiable, Equatable, Sendable {
+    public enum Role: String, Codable, Sendable {
+        case user
+        case assistant
+        case system
+    }
+
+    public let id: UUID
+    public let role: Role
+    public var text: String
+    public var tourStops: [GuidedTourStop]
+    public var walkthroughSteps: [WalkthroughStep]
+    public var highlightRect: NormalizedRect?
+    public var highlightLabel: String?
+    public var timestamp: Date
+
+    public init(
+        id: UUID = UUID(),
+        role: Role,
+        text: String,
+        tourStops: [GuidedTourStop] = [],
+        walkthroughSteps: [WalkthroughStep] = [],
+        highlightRect: NormalizedRect? = nil,
+        highlightLabel: String? = nil,
+        timestamp: Date = Date()
+    ) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.tourStops = tourStops
+        self.walkthroughSteps = walkthroughSteps
+        self.highlightRect = highlightRect
+        self.highlightLabel = highlightLabel
+        self.timestamp = timestamp
     }
 }
 

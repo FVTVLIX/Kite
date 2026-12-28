@@ -27,7 +27,8 @@ public struct AccessibleUIElement: Identifiable, Equatable, Sendable {
     public var promptLine: String {
         let shortRole = role.replacingOccurrences(of: "AX", with: "")
         let label = !title.isEmpty ? "\"\(title)\"" : (!valuePreview.isEmpty ? "\"\(valuePreview)\"" : "(unlabeled)")
-        return "#\(id) \(shortRole) \(label) @ (\(Int(center.x.rounded())), \(Int(center.y.rounded()))) box[\(Int(rect.x.rounded())),\(Int(rect.y.rounded())),\(Int(rect.width.rounded())),\(Int(rect.height.rounded()))]"
+        let b = rect.box2D
+        return "#\(id) \(shortRole) \(label) @ (\(Int(center.x.rounded())), \(Int(center.y.rounded()))) box_2d[\(b[0]),\(b[1]),\(b[2]),\(b[3])]"
     }
 }
 
@@ -154,10 +155,11 @@ public enum AccessibilityTreeService {
         if let under = elementUnderCursor {
             let role = under.role.replacingOccurrences(of: "AX", with: "")
             let label = !under.title.isEmpty ? "\"\(under.title)\"" : (!under.valuePreview.isEmpty ? "\"\(under.valuePreview)\"" : "(unlabeled)")
-            lines.append("Element Directly Under Cursor: \(role) \(label) box[\(Int(under.rect.x.rounded())),\(Int(under.rect.y.rounded())),\(Int(under.rect.width.rounded())),\(Int(under.rect.height.rounded()))]")
+            let b = under.rect.box2D
+            lines.append("Element Directly Under Cursor: \(role) \(label) box_2d[\(b[0]),\(b[1]),\(b[2]),\(b[3])]")
         }
         if !elements.isEmpty {
-            lines.append("[Interactive UI Elements in Active Window (exact 0..1000 coords)]")
+            lines.append("[Interactive UI Elements in Active Window (exact 0..1000 box_2d=[ymin,xmin,ymax,xmax])]")
             for el in elements {
                 lines.append(el.promptLine)
             }
