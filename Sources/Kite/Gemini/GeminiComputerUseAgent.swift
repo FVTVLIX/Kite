@@ -225,7 +225,8 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                - When clicking a visible button, tab, link, checkbox, or field listed in `[Interactive UI Elements in Active Window]`, prefer `click_element(element_id)` for exact pixel accuracy (or `click_at(x, y)` if not listed).
                - Prefer 1–2 high-confidence actions per turn so you can see the updated screen, then call `finish_task` with a brief summary when done.
             2. **EXPLAIN / ANSWER (Questions)** — If the user asks a question ("what is this?", "explain this", "summarize", "spot the error"):
-               - Check `Element Directly Under Cursor` and `User Cursor Position` first. Optionally call `annotate_box` AT MOST ONCE to frame that single area (using the exact box coordinates if available), and reply concisely in 2–4 sentences.
+               - Check `Element Directly Under Cursor`, `Active Browser URL`, and `User Cursor Position` first. Optionally call `annotate_box` AT MOST ONCE to frame that single area (using the exact box coordinates if available), and reply concisely in 2–4 sentences.
+            3. **STEP-BY-STEP WALKTHROUGH ("walk me through…", "show me step by step…")** — Call `show_walkthrough` with 2–6 ordered steps (referencing `element_id` when listed, or `x, y, width, height`). Kite displays only ONE focused step + directional arrow at a time as the user clicks Next.
             Never clutter the screen with multiple boxes. Never guess passwords or bypass security dialogs.
             """
         case .guide:
@@ -235,6 +236,7 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             STRICT HIGHLIGHT RULES:
             - Focus on ONE single specific element, widget, text block, or region — preferably directly at `User Cursor Position` (or inside `User Selected Screen Region`, or the single item the user explicitly asked about).
             - Call `annotate_box` AT MOST ONCE to tightly frame that ONE area with a concise 2–5 word label.
+            - If the user explicitly asks for a step-by-step walkthrough ("walk me through…", "show me how step by step"), call `show_walkthrough` with ordered steps so Kite guides them one clean step + directional arrow at a time.
             - NEVER call `annotate_box` more than once. Do NOT clutter the screen with multiple boxes.
             - Always also write a clear, natural, concise explanation (2–4 sentences) describing what it is and what's going on there.
             Do NOT click or type; focus on describing that single area clearly.
@@ -524,6 +526,57 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                 kind: .saveWorkflow(name: name, trigger: trigger, instructions: instructions, mode: resolvedMode),
                 intent: args["intent"]?.stringValue ?? "Saving workflow '\(name)'…"
             )
+
+        case "show_walkthrough":
+            guard let rawSteps = args["steps"]?.arrayValue, !rawSteps.isEmpty else { return nil }
+            var steps: [WalkthroughStep] = []
+            for (idx, item) in rawSteps.enumerated() {
+                guard case .object(let obj) = item else { continue }
+                let title = obj["title"]?.stringValue ?? "Step \(idx + 1)"
+                let detail = obj["detail"]?.stringValue ?? title
+
+                var rect: NormalizedRect?
+                if let elID = obj["element_id"]?.intValue,
+                   let match = uiElements.first(where: { $0.id == elID }) {
+                    rect = match.rect
+                } else if let x = obj["x"]?.doubleValue,
+                          let y = obj["y"]?.doubleValue,
+                          let w = obj["width"]?.doubleValue,
+                          let h = obj["height"]?.doubleValue {
+                    rect = NormalizedRect(x: x, y: y, width: w, height: h)
+                }
+
+                let arrowTo: NormalizedPoint? = {
+                    if let tx = obj["to_x"]?.doubleValue, let ty = obj["to_y"]?.doubleValue {
+                        return NormalizedPoint(x: tx, y: ty)
+                    }
+                    return rect?.center
+                }()
+
+                let arrowFrom: NormalizedPoint? = {
+                    if let fx = obj["from_x"]?.doubleValue, let fy = obj["from_y"]?.doubleValue {
+                        return NormalizedPoint(x: fx, y: fy)
+                    }
+                    guard let to = arrowTo else { return nil }
+                    let offsetX: Double = to.x > 500 ? -110 : 110
+                    let offsetY: Double = to.y > 500 ? -85 : 85
+                    return NormalizedPoint(x: to.x + offsetX, y: to.y + offsetY)
+                }()
+
+                steps.append(
+                    WalkthroughStep(
+                        stepNumber: idx + 1,
+                        title: title,
+                        detail: detail,
+                        rect: rect,
+                        arrowFrom: arrowFrom,
+                        arrowTo: arrowTo
+                    )
+                )
+            }
+            guard !steps.isEmpty else { return nil }
+            let summary = args["summary"]?.stringValue ?? "Walkthrough ready (\(steps.count) steps)"
+            return DesktopAction(kind: .showWalkthrough(steps: steps, summary: summary), intent: summary)
 
         case "wait", "wait_5_seconds":
             let seconds = args["seconds"]?.doubleValue ?? 1.5
@@ -905,6 +958,33 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                 ]
             ],
             [
+                "name": "show_walkthrough",
+                "description": "Present an interactive step-by-step visual walkthrough (shown one clean highlighted step + directional arrow at a time) when the user asks 'walk me through…' or 'show me how step by step'.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "summary": ["type": "STRING", "description": "Brief overview of the walkthrough"],
+                        "steps": [
+                            "type": "ARRAY",
+                            "items": [
+                                "type": "OBJECT",
+                                "properties": [
+                                    "title": ["type": "STRING", "description": "Short 2-5 word step title"],
+                                    "detail": ["type": "STRING", "description": "Clear 1-2 sentence instruction for this step"],
+                                    "element_id": ["type": "INTEGER", "description": "Optional Accessibility #id from [Interactive UI Elements]"],
+                                    "x": ["type": "NUMBER"],
+                                    "y": ["type": "NUMBER"],
+                                    "width": ["type": "NUMBER"],
+                                    "height": ["type": "NUMBER"]
+                                ],
+                                "required": ["title", "detail"]
+                            ]
+                        ]
+                    ],
+                    "required": ["steps", "summary"]
+                ]
+            ],
+            [
                 "name": "clear_annotations",
                 "description": "Clear any existing highlight box.",
                 "parameters": ["type": "OBJECT", "properties": [:]]
@@ -953,6 +1033,33 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                         "label": ["type": "STRING"]
                     ],
                     "required": ["from_x", "from_y", "to_x", "to_y"]
+                ]
+            ],
+            [
+                "name": "show_walkthrough",
+                "description": "Present an interactive step-by-step visual walkthrough (shown one clean highlighted step + directional arrow at a time) when the user asks 'walk me through…' or 'show me how step by step'.",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "summary": ["type": "STRING", "description": "Brief overview of the walkthrough"],
+                        "steps": [
+                            "type": "ARRAY",
+                            "items": [
+                                "type": "OBJECT",
+                                "properties": [
+                                    "title": ["type": "STRING", "description": "Short 2-5 word step title"],
+                                    "detail": ["type": "STRING", "description": "Clear 1-2 sentence instruction for this step"],
+                                    "element_id": ["type": "INTEGER", "description": "Optional Accessibility #id from [Interactive UI Elements]"],
+                                    "x": ["type": "NUMBER"],
+                                    "y": ["type": "NUMBER"],
+                                    "width": ["type": "NUMBER"],
+                                    "height": ["type": "NUMBER"]
+                                ],
+                                "required": ["title", "detail"]
+                            ]
+                        ]
+                    ],
+                    "required": ["steps", "summary"]
                 ]
             ],
             [

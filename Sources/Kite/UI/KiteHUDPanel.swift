@@ -271,8 +271,22 @@ public struct KiteHUDView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
+            // 3b. Multi-Step Autopilot Pause / Resume / Step-Through Control Bar (only while running)
+            if coordinator.isAutomationRunning {
+                automationControlCard
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            // 3c. Interactive Step-by-Step Walkthrough Navigator (only when a walkthrough is active)
+            if !coordinator.activeWalkthroughSteps.isEmpty {
+                walkthroughNavigatorCard
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
             // 4. Clean Minimal Response Card (drops below the notch capsule)
-            if !coordinator.lastAssistantMessage.isEmpty && !showActivityDrawer {
+            if !coordinator.lastAssistantMessage.isEmpty
+                && !showActivityDrawer
+                && coordinator.activeWalkthroughSteps.isEmpty {
                 responseCard
                     .onHover { hovering in
                         coordinator.setHUDHovered(hovering || isHoveringHUD)
@@ -288,11 +302,14 @@ public struct KiteHUDView: View {
 
             Spacer(minLength: 0)
         }
-        .frame(width: 500, height: 340, alignment: .top)
+        .frame(width: 500, height: 360, alignment: .top)
         .padding(10)
         .animation(.easeOut(duration: 0.16), value: hasPromptText)
         .animation(.easeOut(duration: 0.18), value: coordinator.lastAssistantMessage)
         .animation(.easeOut(duration: 0.18), value: coordinator.pendingConfirmation != nil)
+        .animation(.easeOut(duration: 0.18), value: coordinator.isAutomationRunning)
+        .animation(.easeOut(duration: 0.18), value: coordinator.currentWalkthroughIndex)
+        .animation(.easeOut(duration: 0.18), value: coordinator.activeWalkthroughSteps.count)
         .onAppear {
             isPromptFocused = true
             coordinator.noteHUDInteraction()
@@ -300,6 +317,181 @@ public struct KiteHUDView: View {
     }
 
     // MARK: - Sub-Cards
+
+    private var automationControlCard: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(coordinator.isAutomationPaused ? GoogleGeminiPalette.yellow : GoogleGeminiPalette.green)
+                .frame(width: 7, height: 7)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(
+                    coordinator.isAutomationPaused
+                        ? "Paused · Step \(max(1, coordinator.activeAutomationStep))/\(coordinator.settings.maxAgentSteps)"
+                        : "Step \(max(1, coordinator.activeAutomationStep))/\(coordinator.settings.maxAgentSteps)"
+                )
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white)
+
+                if !coordinator.automationStepSummary.isEmpty {
+                    Text(coordinator.automationStepSummary)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.white.opacity(0.68))
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer()
+
+            if coordinator.isAutomationPaused {
+                Button {
+                    coordinator.stepAutomationOnce()
+                } label: {
+                    Label("Step", systemImage: "forward.frame.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+                .help("Run exactly 1 step, then pause again")
+
+                Button {
+                    coordinator.resumeAutomation()
+                } label: {
+                    Label("Resume", systemImage: "play.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(GoogleGeminiPalette.blue))
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    coordinator.pauseAutomation()
+                } label: {
+                    Label("Pause", systemImage: "pause.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                coordinator.emergencyStop()
+            } label: {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(GoogleGeminiPalette.red))
+            }
+            .buttonStyle(.plain)
+            .help("Stop automation (⌥Esc)")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.95))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .stroke(
+                            (coordinator.isAutomationPaused ? GoogleGeminiPalette.yellow : GoogleGeminiPalette.blue).opacity(0.45),
+                            lineWidth: 1
+                        )
+                )
+                .shadow(color: .black.opacity(0.32), radius: 12, y: 5)
+        )
+    }
+
+    private var walkthroughNavigatorCard: some View {
+        let total = coordinator.activeWalkthroughSteps.count
+        let idx = min(max(coordinator.currentWalkthroughIndex, 0), max(0, total - 1))
+        let step = coordinator.activeWalkthroughSteps[idx]
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("STEP \(step.stepNumber) OF \(total)")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(GoogleGeminiPalette.blue)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(GoogleGeminiPalette.blue.opacity(0.18)))
+
+                Text(step.title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                Spacer()
+
+                Button {
+                    coordinator.finishWalkthrough()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+                .buttonStyle(.plain)
+                .help("Close walkthrough (Esc)")
+            }
+
+            Text(step.detail)
+                .font(.system(size: 12.5))
+                .foregroundStyle(.white.opacity(0.9))
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Button {
+                    coordinator.previousWalkthroughStep()
+                } label: {
+                    Label("Prev", systemImage: "chevron.left")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(idx > 0 ? .white.opacity(0.9) : .white.opacity(0.3))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .disabled(idx == 0)
+
+                Spacer()
+
+                Button {
+                    coordinator.nextWalkthroughStep()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(idx + 1 < total ? "Next Step" : "Done")
+                        Image(systemName: idx + 1 < total ? "chevron.right" : "checkmark")
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 4.5)
+                    .background(Capsule().fill(idx + 1 < total ? GoogleGeminiPalette.blue : GoogleGeminiPalette.green))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 11)
+        .background(
+            RoundedRectangle(cornerRadius: 17, style: .continuous)
+                .fill(Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.96))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 17, style: .continuous)
+                        .stroke(GoogleGeminiPalette.strokeGradient.opacity(0.55), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.36), radius: 14, y: 6)
+        )
+    }
 
     private var responseCard: some View {
         VStack(alignment: .leading, spacing: 8) {

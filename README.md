@@ -35,7 +35,8 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
 - **Top-Notch Prompt Capsule**: Drops smoothly from the top notch with a slow-flowing 4-color perimeter glow and auto-hides after inactivity while keeping the Kite Star visible on your cursor.
 - **Live Voice Dictation (`⌥D`)**: Dictate questions or commands directly into the prompt bar using macOS Speech Recognition, with automatic submit after a brief silence.
 - **Drag-to-Select Screen Region (`⌥S`)**: Lasso any chart, button, paragraph, or UI element to ask Kite specifically about that region.
-- **Single-Focus Ask & Highlight**: Understands what is directly under your pointer (using system-wide cursor hit-testing) and highlights a single focused area rather than cluttering your screen.
+- **Single-Focus Ask & Highlight + Interactive Visual Walkthroughs**: Understands what is directly under your pointer (using system-wide cursor hit-testing) and highlights a single focused area without clutter. Ask *"walk me through…"* or *"show me step by step…"* to step through complex apps one highlighted control and directional arrow at a time (`Prev` / `Next` / `Done`).
+- **Browser Context & Multi-Display Awareness**: Automatically reads the active tab URL in Safari, Chrome, Arc, Brave, Edge, Firefox, Dia, and Orion (sanitizing sensitive query tokens like `token`, `code`, and `key`), adapts the Top-Notch HUD between built-in notched MacBook displays and external flat monitors, and tracks the Kite Star seamlessly across all displays.
 
 ### 2. Autonomous Desktop Action Pilot
 - **Smart Auto Mode (Default)**: Automatically decides whether to answer in the cursor bubble, highlight an item on screen, or execute desktop actions — or switch explicitly between **Smart Auto**, **Ask & Highlight**, **Automate**, and **Live Voice**.
@@ -49,6 +50,7 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
   - **Finder**: Reveal files and folders (`reveal_in_finder`).
   - **Apple Shortcuts**: Trigger any installed Shortcut (`run_shortcut`).
   - **App & Web Launcher**: Open macOS apps (`open_app`) or URLs/searches (`open_url`) directly.
+- **Multi-Step Autopilot Controls (Pause / Resume / Step-Through)**: During multi-step autonomous runs, an inline control bar beneath the notch capsule displays live step progress (`Step X/N`) with **Pause**, **Resume**, **Step** (run exactly 1 action and re-pause), and **Stop** (`⌥Esc`).
 - **Two-Way Gemini Live Voice + Screen**: Real-time WebSocket (`BidiGenerateContent`) voice sessions with 16kHz mic capture, 24kHz audio playback, barge-in interruption, and automatic Live-capable model discovery.
 - **Persistent Local Memory & Custom Saved Workflows**:
   - Tell Kite *"remember that my standup is at 9:30 AM"* or *"prefer concise bullet points"* (`save_memory` / `forget_memory`) — stored privately on your Mac in `0600` JSON (`~/Library/Application Support/Kite/memory_and_workflows.json`).
@@ -143,12 +145,9 @@ Kite is being built iteratively toward a full-featured visual cursor companion a
 - [x] **Milestone 2: Real-Time Token Streaming & Live Voice Polish** — Word-by-word SSE streaming into the auto-hiding cursor bubble + automatic Live Voice model discovery
 - [x] **Milestone 3: Native macOS App & System Integrations** — Apple Notes, Reminders, Calendar, Mail drafts, Finder reveal, Apple Shortcuts, and clipboard-preserving in-place text insertion
 - [x] **Milestone 4: Persistent Local Memory & Custom Saved Workflows** — Private local `0600` memory (*"remember this"* / *"forget…"*) + reusable `/trigger` custom workflows with Settings & menu integration
+- [x] **Milestone 5: Deeper Visual Companion & Multi-Step Autonomy** — Interactive step-by-step visual walkthrough callouts & directional arrows (`show_walkthrough`), inline Pause / Resume / Step-Through controls for multi-step runs, active browser tab URL awareness (with token sanitization), and smart multi-display notch/monitor adaptation
 
 ### Up Next
-- [ ] **Milestone 5: Deeper Visual Companion & Multi-Step Autonomy**
-  - Visual step-by-step walkthrough callouts & directional guides for complex apps
-  - Pause / resume / step-through controls for multi-step desktop runs
-  - Smarter multi-display cursor tracking, notch adaptation on external monitors, and browser context awareness
 - [ ] **Milestone 6: Public Release Polish & Distribution**
   - Apple-notarized Universal `.dmg` releases (zero Gatekeeper warnings)
   - In-app update checks against GitHub Releases
@@ -176,6 +175,7 @@ Sources/
     │   └── LiveAudioEngine.swift     # 16kHz PCM capture, 24kHz playback, barge-in handling
     ├── Capture/
     │   ├── AccessibilityTreeService.swift  # Bounded AXUIElement tree walker & cursor hit-testing
+    │   ├── BrowserContextService.swift     # Safe active-tab URL reader with sensitive query sanitization
     │   └── ScreenContextService.swift      # ScreenCaptureKit capture, blackout shield, selected text
     ├── Gemini/
     │   ├── GeminiComputerUseAgent.swift    # Smart Auto, Guide, Automate, SSE streaming & tool schemas

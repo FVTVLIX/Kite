@@ -148,11 +148,15 @@ public final class ScreenContextService: @unchecked Sendable {
             return (Self.readFrontmostAppContext(preferredApp: resolved), resolved)
         }
 
-        // Fast bounded Accessibility UI tree walk + cursor hit-test for pixel-accurate clicking & grounding!
+        // Fast bounded Accessibility UI tree walk + cursor hit-test + browser tab URL extraction!
         let axTree = AccessibilityTreeService.captureTree(
             for: targetRunningApp,
             displayBounds: displayBounds,
             cursorPoint: cursorNorm
+        )
+        let browserURL = BrowserContextService.readActiveBrowserURL(
+            for: targetRunningApp,
+            redactedBundleIDs: settings.redactedBundleIDs
         )
         captureLogger.info("Accessibility tree captured \(axTree.elements.count) interactive elements")
 
@@ -163,6 +167,7 @@ public final class ScreenContextService: @unchecked Sendable {
             activeAppName: appContext.appName,
             activeAppBundleID: appContext.bundleID,
             activeWindowTitle: appContext.windowTitle,
+            activeBrowserURL: browserURL,
             focusedElementSummary: appContext.focusedSummary,
             selectedText: appContext.selectedText,
             cursorPoint: cursorNorm,

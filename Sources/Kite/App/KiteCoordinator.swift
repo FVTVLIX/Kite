@@ -79,6 +79,14 @@ public final class KiteCoordinator: ObservableObject {
     @Published public var activityLog: [ActivityEntry] = []
     @Published public var pendingConfirmation: ActionConfirmation?
 
+    // Milestone 5: Multi-Step Automation Controls & Interactive Visual Walkthroughs
+    @Published public var isAutomationRunning: Bool = false
+    @Published public var isAutomationPaused: Bool = false
+    @Published public var activeAutomationStep: Int = 0
+    @Published public var automationStepSummary: String = ""
+    @Published public var activeWalkthroughSteps: [WalkthroughStep] = []
+    @Published public var currentWalkthroughIndex: Int = 0
+
     // Permissions status (refreshed on open / demand)
     @Published public var hasScreenPermission: Bool = false
     @Published public var hasAccessibilityPermission: Bool = false
@@ -132,6 +140,9 @@ public final class KiteCoordinator: ObservableObject {
     private var bubbleAutoHideTask: Task<Void, Never>?
     private var isHUDHovered: Bool = false
     private var confirmationContinuation: CheckedContinuation<Bool, Never>?
+    private var pauseContinuation: CheckedContinuation<Void, Never>?
+    private var stepOnceRequested: Bool = false
+    private var activeWalkthroughDisplayBounds: CGRect?
     private var trailCleanupTimer: Timer?
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
@@ -220,6 +231,8 @@ public final class KiteCoordinator: ObservableObject {
         selectedRegion = nil
         cursorBubbleText = ""
         liveInputCaption = ""
+        activeWalkthroughSteps.removeAll()
+        currentWalkthroughIndex = 0
         annotations.removeAll()
         trail.removeAll()
         state = isStarVisible ? .summoned : .dormant
@@ -230,6 +243,8 @@ public final class KiteCoordinator: ObservableObject {
         bubbleAutoHideTask?.cancel()
         bubbleAutoHideTask = nil
         cursorBubbleText = ""
+        activeWalkthroughSteps.removeAll()
+        currentWalkthroughIndex = 0
         annotations.removeAll()
         selectedRegion = nil
         if isSummoned && !isLiveSessionActive && !isDictating {
@@ -268,7 +283,8 @@ public final class KiteCoordinator: ObservableObject {
             try? await Task.sleep(nanoseconds: UInt64(computedDelay * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }
             // Don't hide if user started a new task/dictation/live call
-            if self.isDictating || self.isLiveSessionActive || self.isSpeakingReply {
+            if self.isDictating || self.isLiveSessionActive || self.isSpeakingReply
+                || self.isAutomationRunning || !self.activeWalkthroughSteps.isEmpty {
                 return
             }
             if case .thinking = self.state { return }
@@ -297,6 +313,8 @@ public final class KiteCoordinator: ObservableObject {
                   !self.isLiveSessionActive,
                   !self.isSelectingRegion,
                   !self.isSpeakingReply,
+                  !self.isAutomationRunning,
+                  self.activeWalkthroughSteps.isEmpty,
                   self.pendingConfirmation == nil,
                   self.promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return
@@ -325,10 +343,128 @@ public final class KiteCoordinator: ObservableObject {
     }
 
     public func clearAnnotations() {
+        activeWalkthroughSteps.removeAll()
+        currentWalkthroughIndex = 0
         annotations.removeAll()
         selectedRegion = nil
         if case .guiding = state {
             state = .summoned
+        }
+    }
+
+    // MARK: - Milestone 5: Multi-Step Pause / Resume / Step-Through & Visual Walkthroughs
+
+    public func pauseAutomation() {
+        guard isAutomationRunning, !isAutomationPaused else { return }
+        isAutomationPaused = true
+        stepOnceRequested = false
+        state = .guiding("Paused at step \(max(1, activeAutomationStep))")
+        appendLog(.system, "Automation paused at step \(max(1, activeAutomationStep)).")
+    }
+
+    public func resumeAutomation() {
+        guard isAutomationRunning else { return }
+        isAutomationPaused = false
+        stepOnceRequested = false
+        let cont = pauseContinuation
+        pauseContinuation = nil
+        cont?.resume()
+        appendLog(.system, "Automation resumed.")
+    }
+
+    public func stepAutomationOnce() {
+        guard isAutomationRunning, isAutomationPaused else { return }
+        stepOnceRequested = true
+        isAutomationPaused = false
+        let cont = pauseContinuation
+        pauseContinuation = nil
+        cont?.resume()
+        appendLog(.system, "Stepping forward 1 action…")
+    }
+
+    private func waitIfAutomationPaused() async {
+        guard isAutomationPaused else { return }
+        state = .guiding("Paused — click Next Step or Resume")
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            self.pauseContinuation = continuation
+        }
+    }
+
+    public func startWalkthrough(_ steps: [WalkthroughStep], summary: String, displayBounds: CGRect? = nil) {
+        guard !steps.isEmpty else { return }
+        bubbleAutoHideTask?.cancel()
+        hudAutoHideTask?.cancel()
+        activeWalkthroughSteps = steps
+        currentWalkthroughIndex = 0
+        activeWalkthroughDisplayBounds = displayBounds
+        if !summary.isEmpty {
+            lastAssistantMessage = summary
+            appendLog(.gemini, summary)
+        }
+        presentCurrentWalkthroughStep()
+    }
+
+    public func nextWalkthroughStep() {
+        guard !activeWalkthroughSteps.isEmpty else { return }
+        if currentWalkthroughIndex + 1 < activeWalkthroughSteps.count {
+            currentWalkthroughIndex += 1
+            presentCurrentWalkthroughStep()
+        } else {
+            finishWalkthrough()
+        }
+    }
+
+    public func previousWalkthroughStep() {
+        guard !activeWalkthroughSteps.isEmpty, currentWalkthroughIndex > 0 else { return }
+        currentWalkthroughIndex -= 1
+        presentCurrentWalkthroughStep()
+    }
+
+    public func finishWalkthrough() {
+        activeWalkthroughSteps.removeAll()
+        currentWalkthroughIndex = 0
+        activeWalkthroughDisplayBounds = nil
+        annotations.removeAll()
+        cursorBubbleText = ""
+        if isSummoned {
+            state = .summoned
+            scheduleHUDAutoHide()
+        }
+    }
+
+    private func presentCurrentWalkthroughStep() {
+        guard currentWalkthroughIndex >= 0, currentWalkthroughIndex < activeWalkthroughSteps.count else { return }
+        let step = activeWalkthroughSteps[currentWalkthroughIndex]
+        let total = activeWalkthroughSteps.count
+        let badgeLabel = "Step \(step.stepNumber)/\(total): \(step.title)"
+
+        var stepAnnotations: [OverlayAnnotation] = []
+        if let rect = step.rect {
+            stepAnnotations.append(OverlayAnnotation(kind: .box, rect: rect, label: badgeLabel))
+        }
+        if let from = step.arrowFrom, let to = step.arrowTo {
+            stepAnnotations.append(
+                OverlayAnnotation(
+                    kind: .arrow,
+                    startPoint: from,
+                    endPoint: to,
+                    label: step.rect == nil ? badgeLabel : nil
+                )
+            )
+        }
+        annotations = stepAnnotations
+        cursorBubbleText = "\(badgeLabel) — \(step.detail)"
+        state = .guiding(badgeLabel)
+
+        if let focus = step.focusPoint {
+            let perch = NormalizedPoint(
+                x: min(max(focus.x + 36, 36), 940),
+                y: min(max(focus.y - 22, 42), 920)
+            )
+            let bounds = activeWalkthroughDisplayBounds
+            Task { [weak self] in
+                await self?.glideCompanion(to: perch, duration: 0.28, displayBounds: bounds)
+            }
         }
     }
 
@@ -785,6 +921,10 @@ public final class KiteCoordinator: ObservableObject {
 
                 var summaryText = output.text
                 for action in output.actions {
+                    if case .showWalkthrough(let steps, let summary) = action.kind {
+                        self.startWalkthrough(steps, summary: summary, displayBounds: snapshot.displayBounds)
+                        return
+                    }
                     if let localResult = self.executeLocalMemoryOrWorkflowAction(action) {
                         self.appendLog(.action, localResult)
                         if summaryText.isEmpty { summaryText = localResult }
@@ -856,11 +996,28 @@ public final class KiteCoordinator: ObservableObject {
         activeTask = Task { [weak self] in
             guard let self else { return }
             var history: [String] = []
+            self.isAutomationRunning = true
+            self.isAutomationPaused = false
+            self.stepOnceRequested = false
+            self.activeAutomationStep = 0
+            self.automationStepSummary = ""
+            defer {
+                self.isAutomationRunning = false
+                self.isAutomationPaused = false
+                self.stepOnceRequested = false
+                self.activeAutomationStep = 0
+                self.automationStepSummary = ""
+            }
 
             do {
                 self.cursorBubbleText = ""
                 for step in 1...self.settings.maxAgentSteps {
                     try Task.checkCancellation()
+                    await self.waitIfAutomationPaused()
+                    try Task.checkCancellation()
+
+                    self.activeAutomationStep = step
+                    self.automationStepSummary = step == 1 ? "Analyzing screen…" : "Planning step \(step)…"
 
                     if self.inputExecutor.didUserTakeOverMouse() {
                         throw DesktopInputError.userInterrupted
@@ -920,6 +1077,11 @@ public final class KiteCoordinator: ObservableObject {
                     for action in turn.actions {
                         try Task.checkCancellation()
 
+                        if case .showWalkthrough(let steps, let summary) = action.kind {
+                            self.startWalkthrough(steps, summary: summary, displayBounds: snapshot.displayBounds)
+                            return
+                        }
+
                         if case .finish(let summary) = action.kind {
                             self.lastAssistantMessage = summary
                             self.cursorBubbleText = summary
@@ -975,12 +1137,13 @@ public final class KiteCoordinator: ObservableObject {
                             break
                         }
 
-                        // Glide the Gemini Star to the exact target before clicking!
+                        // Glide the Kite Star to the exact target before clicking!
+                        self.automationStepSummary = action.intent
                         self.state = .acting(intent: action.intent)
                         self.appendLog(.action, action.intent)
 
                         if let target = action.targetPoint {
-                            await self.glideCompanion(to: target, duration: 0.30)
+                            await self.glideCompanion(to: target, duration: 0.30, displayBounds: snapshot.displayBounds)
                             self.spawnClickRipple(at: target)
                         }
 
@@ -1008,6 +1171,12 @@ public final class KiteCoordinator: ObservableObject {
                         }
 
                         try await Task.sleep(nanoseconds: 320_000_000)
+
+                        // If user clicked "Next Step" while paused, re-pause cleanly before the next action!
+                        if self.stepOnceRequested {
+                            self.stepOnceRequested = false
+                            self.isAutomationPaused = true
+                        }
                     }
 
                     // If this turn only drew a highlight box (no desktop actions), we're done!
@@ -1152,7 +1321,11 @@ public final class KiteCoordinator: ObservableObject {
 
     // MARK: - Companion Flight & Visual Annotations
 
-    public func glideCompanion(to target: NormalizedPoint, duration: Double = 0.34) async {
+    public func glideCompanion(
+        to target: NormalizedPoint,
+        duration: Double = 0.34,
+        displayBounds: CGRect? = nil
+    ) async {
         isAutopilotGliding = true
         defer { isAutopilotGliding = false }
 
@@ -1172,13 +1345,13 @@ public final class KiteCoordinator: ObservableObject {
                 y: start.y + (target.y - start.y) * eased + arcOffset
             )
             companionPosition = pt
-            if let screenPt = screenPoint(for: pt) {
+            if let screenPt = screenPoint(for: pt, displayBounds: displayBounds) {
                 onStarScreenPointChanged?(screenPt)
             }
             try? await Task.sleep(nanoseconds: stepNanos)
         }
         companionPosition = target
-        if let screenPt = screenPoint(for: target) {
+        if let screenPt = screenPoint(for: target, displayBounds: displayBounds) {
             onStarScreenPointChanged?(screenPt)
         }
     }
@@ -1296,6 +1469,15 @@ public final class KiteCoordinator: ObservableObject {
             continuation.resume(returning: false)
             confirmationContinuation = nil
         }
+        if let paused = pauseContinuation {
+            paused.resume()
+            pauseContinuation = nil
+        }
+        isAutomationRunning = false
+        isAutomationPaused = false
+        stepOnceRequested = false
+        activeAutomationStep = 0
+        automationStepSummary = ""
         pendingConfirmation = nil
     }
 
@@ -1332,11 +1514,19 @@ public final class KiteCoordinator: ObservableObject {
         return NormalizedPoint(x: nx, y: ny)
     }
 
-    private func screenPoint(for norm: NormalizedPoint) -> NSPoint? {
-        let loc = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first(where: { NSMouseInRect(loc, $0.frame, false) }) ?? NSScreen.main
-        guard let screen else { return nil }
-        let frame = screen.frame
+    private func screenPoint(for norm: NormalizedPoint, displayBounds: CGRect? = nil) -> NSPoint? {
+        let frame: CGRect
+        if let displayBounds, displayBounds.width > 0, displayBounds.height > 0 {
+            // Convert CoreGraphics top-left displayBounds into AppKit bottom-left screen frame if matching an NSScreen
+            let primaryHeight = NSScreen.screens.first?.frame.height ?? displayBounds.height
+            let appKitOriginY = primaryHeight - displayBounds.maxY
+            frame = CGRect(x: displayBounds.origin.x, y: appKitOriginY, width: displayBounds.width, height: displayBounds.height)
+        } else {
+            let loc = NSEvent.mouseLocation
+            let screen = NSScreen.screens.first(where: { NSMouseInRect(loc, $0.frame, false) }) ?? NSScreen.main
+            guard let screen else { return nil }
+            frame = screen.frame
+        }
         let x = frame.origin.x + CGFloat(norm.x / 1000.0) * frame.width
         let y = frame.origin.y + CGFloat(1.0 - norm.y / 1000.0) * frame.height
         return NSPoint(x: x, y: y)

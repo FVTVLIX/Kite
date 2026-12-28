@@ -40,7 +40,10 @@ public final class OverlayWindowController {
             guard let panel = self?.hudPanel, panel.isVisible else { return nil }
             var frame = panel.frame
             // The notch capsule lives at the TOP of the 360pt panel; keep lower transparent space click-through
-            if self?.coordinator.lastAssistantMessage.isEmpty == true && self?.coordinator.pendingConfirmation == nil {
+            if self?.coordinator.lastAssistantMessage.isEmpty == true
+                && self?.coordinator.pendingConfirmation == nil
+                && self?.coordinator.isAutomationRunning == false
+                && self?.coordinator.activeWalkthroughSteps.isEmpty == true {
                 let topHeight: CGFloat = 86
                 frame.origin.y = frame.maxY - topHeight
                 frame.size.height = topHeight
@@ -244,7 +247,7 @@ public final class OverlayWindowController {
     private func ensureHUDPanel(on screen: NSScreen) {
         guard hudPanel == nil else { return }
         let panel = KiteFloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 360),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 380),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -274,17 +277,20 @@ public final class OverlayWindowController {
         positionNotchHUD(on: screen, animated: false)
     }
 
-    /// Positions the floating capsule centered right under/integrated with the MacBook top notch.
+    /// Positions the floating capsule centered under the MacBook notch on notched displays,
+    /// or cleanly below the menu bar on external flat monitors.
     private func positionNotchHUD(on screen: NSScreen, animated: Bool) {
         guard let panel = hudPanel else { return }
         let full = screen.frame
         let visible = screen.visibleFrame
         let width: CGFloat = 520
-        let height: CGFloat = 360
+        let height: CGFloat = 380
 
         let x = full.midX - width / 2
-        // Sit snugly right below the MacBook notch / menu bar top edge (with a clean 6pt breathing gap)
-        let topEdge = visible.maxY - 6
+        // Detect physical MacBook notch (auxiliary top-left & top-right safe areas exist around the notch)
+        let hasPhysicalNotch = screen.auxiliaryTopLeftArea != nil && screen.auxiliaryTopRightArea != nil
+        let topGap: CGFloat = hasPhysicalNotch ? 4 : 10
+        let topEdge = visible.maxY - topGap
         let finalFrame = NSRect(x: x, y: topEdge - height, width: width, height: height)
 
         if animated {

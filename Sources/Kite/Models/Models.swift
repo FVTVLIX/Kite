@@ -249,6 +249,40 @@ public struct OverlayAnnotation: Identifiable, Equatable, Sendable {
 
 // MARK: - Desktop Actions & Safety Confirmation
 
+public struct WalkthroughStep: Codable, Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let stepNumber: Int
+    public let title: String
+    public let detail: String
+    public let rect: NormalizedRect?
+    public let arrowFrom: NormalizedPoint?
+    public let arrowTo: NormalizedPoint?
+
+    public init(
+        id: UUID = UUID(),
+        stepNumber: Int,
+        title: String,
+        detail: String,
+        rect: NormalizedRect? = nil,
+        arrowFrom: NormalizedPoint? = nil,
+        arrowTo: NormalizedPoint? = nil
+    ) {
+        self.id = id
+        self.stepNumber = stepNumber
+        self.title = title
+        self.detail = detail
+        self.rect = rect
+        self.arrowFrom = arrowFrom
+        self.arrowTo = arrowTo
+    }
+
+    public var focusPoint: NormalizedPoint? {
+        if let rect { return rect.center }
+        if let arrowTo { return arrowTo }
+        return arrowFrom
+    }
+}
+
 public enum DesktopActionKind: Equatable, Sendable {
     case click(point: NormalizedPoint)
     case doubleClick(point: NormalizedPoint)
@@ -271,6 +305,7 @@ public enum DesktopActionKind: Equatable, Sendable {
     case saveMemory(content: String, category: String)
     case forgetMemory(query: String)
     case saveWorkflow(name: String, trigger: String, instructions: String, mode: KiteMode)
+    case showWalkthrough(steps: [WalkthroughStep], summary: String)
     case wait(seconds: Double)
     case annotateBox(rect: NormalizedRect, label: String?)
     case annotateArrow(from: NormalizedPoint, to: NormalizedPoint, label: String?)
@@ -299,6 +334,8 @@ public struct DesktopAction: Identifiable, Equatable, Sendable {
             return rect.center
         case .annotateArrow(_, let to, _):
             return to
+        case .showWalkthrough(let steps, _):
+            return steps.first?.focusPoint
         case .typeText, .pressKey, .openApp, .openURL, .insertText, .copyToClipboard,
              .createNote, .createReminder, .createCalendarEvent, .draftEmail, .revealInFinder, .runShortcut,
              .saveMemory, .forgetMemory, .saveWorkflow,
@@ -331,6 +368,7 @@ public struct ScreenContextSnapshot: Sendable {
     public let activeAppName: String
     public let activeAppBundleID: String
     public let activeWindowTitle: String
+    public let activeBrowserURL: String
     public let focusedElementSummary: String
     public let selectedText: String
     public let cursorPoint: NormalizedPoint?
@@ -347,6 +385,7 @@ public struct ScreenContextSnapshot: Sendable {
         activeAppName: String,
         activeAppBundleID: String,
         activeWindowTitle: String,
+        activeBrowserURL: String = "",
         focusedElementSummary: String,
         selectedText: String = "",
         cursorPoint: NormalizedPoint? = nil,
@@ -362,6 +401,7 @@ public struct ScreenContextSnapshot: Sendable {
         self.activeAppName = activeAppName
         self.activeAppBundleID = activeAppBundleID
         self.activeWindowTitle = activeWindowTitle
+        self.activeBrowserURL = activeBrowserURL
         self.focusedElementSummary = focusedElementSummary
         self.selectedText = selectedText
         self.cursorPoint = cursorPoint
@@ -380,6 +420,9 @@ public struct ScreenContextSnapshot: Sendable {
             "Focused UI Element: \(focusedElementSummary.isEmpty ? "None" : focusedElementSummary)",
             "Display Logical Size: \(Int(displayBounds.width))x\(Int(displayBounds.height)) (coordinates normalized 0..1000, top-left origin)"
         ]
+        if !activeBrowserURL.isEmpty {
+            lines.append("Active Browser URL: \(activeBrowserURL)")
+        }
         if let cursorPoint {
             lines.append("User Cursor Position (pointing here): x=\(Int(cursorPoint.x.rounded())), y=\(Int(cursorPoint.y.rounded()))")
         }

@@ -520,4 +520,108 @@ final class KiteTests: XCTestCase {
         let userText = parts?.first?["text"] as? String ?? ""
         XCTAssertTrue(userText.contains("Prefer 3 bullets"))
     }
+
+    func testBrowserContextURLSanitizationAndDetection() {
+        XCTAssertTrue(BrowserContextService.isBrowser(bundleID: "com.apple.Safari"))
+        XCTAssertTrue(BrowserContextService.isBrowser(bundleID: "com.google.Chrome"))
+        XCTAssertTrue(BrowserContextService.isBrowser(bundleID: "company.thebrowser.Browser"))
+        XCTAssertFalse(BrowserContextService.isBrowser(bundleID: "com.apple.Notes"))
+
+        // Bare domain from address bar gets normalized
+        XCTAssertEqual(
+            BrowserContextService.sanitizeURLString("github.com/FVTVLIX/Kite"),
+            "https://github.com/FVTVLIX/Kite"
+        )
+
+        // Sensitive query parameters and credentials are redacted; safe parameters remain
+        let sanitized = BrowserContextService.sanitizeURLString(
+            "https://alice:secret@example.com/callback?tab=docs&token=abc123&code=xyz999"
+        )
+        XCTAssertNotNil(sanitized)
+        XCTAssertFalse(sanitized!.contains("alice"))
+        XCTAssertFalse(sanitized!.contains("secret"))
+        XCTAssertFalse(sanitized!.contains("abc123"))
+        XCTAssertFalse(sanitized!.contains("xyz999"))
+        XCTAssertTrue(sanitized!.contains("tab=docs"))
+        XCTAssertTrue(sanitized!.contains("token=REDACTED"))
+
+        // Non-web schemes rejected
+        XCTAssertNil(BrowserContextService.sanitizeURLString("javascript:alert(1)"))
+        XCTAssertNil(BrowserContextService.sanitizeURLString("file:///etc/passwd"))
+
+        let snap = ScreenContextSnapshot(
+            jpegData: Data([0x01]),
+            displayBounds: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            scaleFactor: 2.0,
+            activeAppName: "Safari",
+            activeAppBundleID: "com.apple.Safari",
+            activeWindowTitle: "Kite Repo",
+            activeBrowserURL: "https://github.com/FVTVLIX/Kite",
+            focusedElementSummary: "",
+            redactedWindowCount: 0
+        )
+        XCTAssertTrue(snap.metadataPromptBlock.contains("Active Browser URL: https://github.com/FVTVLIX/Kite"))
+    }
+
+    @MainActor
+    func testWalkthroughToolParsingAndStepNavigation() {
+        let el = AccessibleUIElement(
+            id: 3,
+            role: "AXButton",
+            title: "Export",
+            rect: NormalizedRect(x: 700, y: 120, width: 80, height: 34)
+        )
+        let action = GeminiComputerUseAgent.parseFunctionCall(
+            name: "show_walkthrough",
+            args: [
+                "summary": .string("How to export your project"),
+                "steps": .array([
+                    .object([
+                        "title": .string("Open Export"),
+                        "detail": .string("Click the Export button in the top toolbar."),
+                        "element_id": .number(3)
+                    ]),
+                    .object([
+                        "title": .string("Choose Format"),
+                        "detail": .string("Select PDF and click Save."),
+                        "x": .number(400),
+                        "y": .number(420),
+                        "width": .number(200),
+                        "height": .number(60)
+                    ])
+                ])
+            ],
+            uiElements: [el]
+        )
+
+        guard case .showWalkthrough(let steps, let summary) = action?.kind else {
+            return XCTFail("Expected .showWalkthrough action")
+        }
+        XCTAssertEqual(summary, "How to export your project")
+        XCTAssertEqual(steps.count, 2)
+        XCTAssertEqual(steps[0].rect, el.rect)
+        XCTAssertNotNil(steps[0].arrowFrom)
+        XCTAssertNotNil(steps[0].arrowTo)
+        XCTAssertEqual(steps[1].stepNumber, 2)
+
+        let coord = KiteCoordinator()
+        coord.startWalkthrough(steps, summary: summary)
+        XCTAssertEqual(coord.activeWalkthroughSteps.count, 2)
+        XCTAssertEqual(coord.currentWalkthroughIndex, 0)
+        // Shows only Step 1's box + arrow (never dumps all steps at once!)
+        XCTAssertEqual(coord.annotations.filter { $0.kind == .box }.count, 1)
+        XCTAssertEqual(coord.annotations.filter { $0.kind == .arrow }.count, 1)
+        XCTAssertTrue(coord.cursorBubbleText.contains("Step 1/2"))
+
+        coord.nextWalkthroughStep()
+        XCTAssertEqual(coord.currentWalkthroughIndex, 1)
+        XCTAssertTrue(coord.cursorBubbleText.contains("Step 2/2"))
+
+        coord.previousWalkthroughStep()
+        XCTAssertEqual(coord.currentWalkthroughIndex, 0)
+
+        coord.finishWalkthrough()
+        XCTAssertTrue(coord.activeWalkthroughSteps.isEmpty)
+        XCTAssertTrue(coord.annotations.isEmpty)
+    }
 }
