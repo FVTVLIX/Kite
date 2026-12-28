@@ -147,12 +147,92 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
         }
 
         let finalText = accumulatedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        agentLogger.info("Gemini stream complete: \(accumulatedActions.count) actions, \(finalText.count) chars text")
+        let callSummary = accumulatedCallNames.joined(separator: ",")
+        agentLogger.info("Gemini stream complete: \(accumulatedActions.count) actions [\(callSummary, privacy: .public)], \(finalText.count) chars text")
         return GeminiTurnOutput(
             text: finalText,
             actions: accumulatedActions,
             rawFunctionCallNames: accumulatedCallNames
         )
+    }
+
+    /// Streams a guaranteed plain-text explanation (no function tools) — used as a fast fallback
+    /// if a model returned only an `annotate_box` call without accompanying prose text.
+    public func streamTextAnswerFallback(
+        goal: String,
+        highlightedLabel: String?,
+        snapshot: ScreenContextSnapshot,
+        settings: AppSettings,
+        memoryContext: String = "",
+        onTextUpdate: @escaping @Sendable (String) -> Void
+    ) async throws -> String {
+        let credentials = try await authManager.credentials(for: settings)
+        let url = try authManager.streamGenerateContentURL(model: settings.actionModel, credentials: credentials)
+        agentLogger.info("Streaming plain-text fallback answer from \(settings.actionModel, privacy: .public)")
+
+        let highlightNote = (highlightedLabel?.isEmpty == false)
+            ? "You highlighted \"\(highlightedLabel!)\" on the screen. "
+            : ""
+        let memSection = memoryContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        let userText = """
+        \(highlightNote)Answer the user's question clearly and concisely in 2–4 natural sentences based on the screenshot and desktop context.
+        User Question: \(goal)
+        \(memSection.isEmpty ? "" : "\n\(memSection)\n")
+        \(snapshot.metadataPromptBlock)
+        """
+
+        let body: [String: Any] = [
+            "systemInstruction": [
+                "parts": [["text": "You are Kite, a crisp, helpful macOS visual companion. Answer directly in 2–4 natural sentences without calling tools."]]
+            ],
+            "contents": [
+                [
+                    "role": "user",
+                    "parts": [
+                        ["text": userText],
+                        [
+                            "inlineData": [
+                                "mimeType": "image/jpeg",
+                                "data": snapshot.jpegData.base64EncodedString()
+                            ]
+                        ]
+                    ]
+                ]
+            ],
+            "generationConfig": [
+                "temperature": 0.25,
+                "maxOutputTokens": 2048
+            ] as [String: Any]
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        for (k, v) in credentials.headers {
+            request.setValue(v, forHTTPHeaderField: k)
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (bytes, response) = try await urlSession.bytes(for: request)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            var errData = Data()
+            for try await b in bytes {
+                errData.append(b)
+                if errData.count >= 2048 { break }
+            }
+            let errBody = String(data: errData, encoding: .utf8) ?? ""
+            throw GeminiAgentError.httpError(http.statusCode, errBody)
+        }
+
+        var accumulated = ""
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard let chunk = Self.parseSSEDataLine(line) else { continue }
+            if !chunk.text.isEmpty {
+                accumulated += chunk.text
+                onTextUpdate(accumulated)
+            }
+        }
+        return accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Parses a single `data: {...}` SSE line from `:streamGenerateContent?alt=sse`.
@@ -181,6 +261,8 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
         var callNames: [String] = []
 
         for part in parts {
+            // Skip internal model thought/reasoning parts on Gemini 2.5 thinking models
+            if (part["thought"] as? Bool) == true { continue }
             if let text = part["text"] as? String {
                 textDelta += text
             }
@@ -224,8 +306,9 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                - If the user asks you to remember/forget a preference or fact ("remember that…", "forget my…"), call `save_memory` or `forget_memory`. If they ask to save a reusable workflow/automation, call `save_workflow`.
                - When clicking a visible button, tab, link, checkbox, or field listed in `[Interactive UI Elements in Active Window]`, prefer `click_element(element_id)` for exact pixel accuracy (or `click_at(x, y)` if not listed).
                - Prefer 1–2 high-confidence actions per turn so you can see the updated screen, then call `finish_task` with a brief summary when done.
-            2. **EXPLAIN / ANSWER (Questions)** — If the user asks a question ("what is this?", "explain this", "summarize", "spot the error"):
-               - Check `Element Directly Under Cursor`, `Active Browser URL`, and `User Cursor Position` first. Optionally call `annotate_box` AT MOST ONCE to frame that single area (using the exact box coordinates if available), and reply concisely in 2–4 sentences.
+            2. **EXPLAIN / ANSWER (Questions)** — If the user asks a question ("what do you see?", "what is this?", "explain this", "summarize", "spot the error"):
+               - Check `Element Directly Under Cursor`, `Active Browser URL`, and `User Cursor Position` first.
+               - ALWAYS reply directly with clear, natural plain text (2–4 sentences) describing what you see! Do NOT call `annotate_box` alone without also giving your full text answer (or calling `finish_task` with the full answer in `summary`). If you want to highlight one specific element, you may optionally call `annotate_box` alongside your text answer.
             3. **STEP-BY-STEP WALKTHROUGH ("walk me through…", "show me step by step…")** — Call `show_walkthrough` with 2–6 ordered steps (referencing `element_id` when listed, or `x, y, width, height`). Kite displays only ONE focused step + directional arrow at a time as the user clicks Next.
             Never clutter the screen with multiple boxes. Never guess passwords or bypass security dialogs.
             """
@@ -321,8 +404,8 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             "tools": tools,
             "generationConfig": [
                 "temperature": 0.2,
-                "maxOutputTokens": 1024
-            ]
+                "maxOutputTokens": 2048
+            ] as [String: Any]
         ]
     }
 
@@ -346,6 +429,7 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
         var callNames: [String] = []
 
         for part in parts {
+            if (part["thought"] as? Bool) == true { continue }
             if let text = part["text"] as? String, !text.isEmpty {
                 textPieces.append(text)
             }

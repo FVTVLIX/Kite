@@ -75,7 +75,9 @@ public final class OverlayWindowController {
         // 1. Sync compact vs expanded starWindow (only resizes when bubble visibility changes)
         if coordinator.isStarVisible && !coordinator.isSelectingRegion {
             ensureStarWindow()
-            syncStarWindowSizeAndPosition(starCenter: lastStarCenter)
+            let currentCenter = coordinator.isAutopilotActive ? lastStarCenter : coordinator.currentStarScreenPoint()
+            lastStarCenter = currentCenter
+            syncStarWindowSizeAndPosition(starCenter: currentCenter)
             if starWindow?.isVisible != true {
                 starWindow?.orderFrontRegardless()
             }
@@ -221,8 +223,13 @@ public final class OverlayWindowController {
         win.hasShadow = false
         win.ignoresMouseEvents = true
         win.level = .screenSaver
+        win.minSize = KiteCursorStarView.compactSize
+        win.maxSize = NSSize(width: 440, height: 340)
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        win.contentView = NSHostingView(rootView: KiteCursorStarView(coordinator: coordinator, layout: starLayout))
+        let hosting = NSHostingView(rootView: KiteCursorStarView(coordinator: coordinator, layout: starLayout))
+        // Critical: prevent NSHostingView from locking NSWindow.maxSize to 48x48 when compact!
+        hosting.sizingOptions = []
+        win.contentView = hosting
         self.starWindow = win
     }
 
@@ -240,7 +247,9 @@ public final class OverlayWindowController {
         win.ignoresMouseEvents = true
         win.level = .screenSaver
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        win.contentView = NSHostingView(rootView: KiteOverlayView(coordinator: coordinator))
+        let hosting = NSHostingView(rootView: KiteOverlayView(coordinator: coordinator))
+        hosting.sizingOptions = []
+        win.contentView = hosting
         self.overlayWindow = win
     }
 
@@ -271,10 +280,16 @@ public final class OverlayWindowController {
         let hosting = NSHostingView(
             rootView: KiteHUDView(coordinator: coordinator, onOpenSettings: onOpenSettings)
         )
+        hosting.sizingOptions = []
         hosting.translatesAutoresizingMaskIntoConstraints = false
         panel.contentView = hosting
         self.hudPanel = panel
         positionNotchHUD(on: screen, animated: false)
+    }
+
+    /// Exposed for unit testing window expansion without clipping.
+    public var debugStarWindowFrame: CGRect? {
+        starWindow?.frame
     }
 
     /// Positions the floating capsule centered under the MacBook notch on notched displays,

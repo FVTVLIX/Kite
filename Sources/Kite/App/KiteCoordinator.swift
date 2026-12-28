@@ -126,6 +126,12 @@ public final class KiteCoordinator: ObservableObject {
         }
     }
 
+    public var isAutopilotActive: Bool {
+        if isAutopilotGliding { return true }
+        if case .acting = state { return true }
+        return false
+    }
+
     // MARK: - Services
 
     public let authManager = GoogleAuthManager()
@@ -318,6 +324,7 @@ public final class KiteCoordinator: ObservableObject {
                   !self.isSelectingRegion,
                   !self.isSpeakingReply,
                   !self.isAutomationRunning,
+                  self.cursorBubbleText.isEmpty,
                   self.activeWalkthroughSteps.isEmpty,
                   self.pendingConfirmation == nil,
                   self.promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -669,6 +676,7 @@ public final class KiteCoordinator: ObservableObject {
     // MARK: - Primary Command Submission (Guide or Computer Use or Text into Live)
 
     public func submitPrompt() {
+        cancelAutoHideTimers()
         if isDictating {
             dictationEngine.stop(submitTranscript: false)
             isDictating = false
@@ -677,6 +685,8 @@ public final class KiteCoordinator: ObservableObject {
         let trimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         promptText = ""
+        lastAssistantMessage = ""
+        cursorBubbleText = ""
 
         // Check custom saved workflows first (exact trigger, /trigger, or "trigger: extra")
         if let match = MemoryAndWorkflowStore.matchWorkflow(for: trimmed, in: memoryStore.workflows) {
@@ -955,11 +965,28 @@ public final class KiteCoordinator: ObservableObject {
                     self.annotations = [OverlayAnnotation(kind: .box, rect: region, label: "Focused Area")]
                 }
 
+                if summaryText.isEmpty {
+                    // Gemini returned only a highlight box without prose text — stream a fast plain-text explanation!
+                    let fallback = try await self.computerUseAgent.streamTextAnswerFallback(
+                        goal: goal,
+                        highlightedLabel: focusedLabel,
+                        snapshot: snapshot,
+                        settings: self.settings,
+                        memoryContext: self.activeMemoryContext(),
+                        onTextUpdate: { [weak self] partial in
+                            Task { @MainActor [weak self] in
+                                self?.cursorBubbleText = partial
+                                self?.lastAssistantMessage = partial
+                            }
+                        }
+                    )
+                    summaryText = fallback
+                }
                 if summaryText.isEmpty, let focusedLabel, !focusedLabel.isEmpty {
                     summaryText = focusedLabel
                 }
                 if summaryText.isEmpty {
-                    summaryText = "Analyzed what's at your cursor."
+                    summaryText = "Analyzed what's on your screen."
                 }
 
                 self.lastAssistantMessage = summaryText
@@ -1067,20 +1094,43 @@ public final class KiteCoordinator: ObservableObject {
 
                     // If Gemini answered directly with text and no desktop actions, we're cleanly done!
                     if turn.actions.isEmpty {
-                        if self.settings.speakResponsesAloud && !turn.text.isEmpty {
-                            self.talkBackEngine.speak(turn.text)
+                        var replyText = turn.text
+                        if replyText.isEmpty {
+                            replyText = try await self.computerUseAgent.streamTextAnswerFallback(
+                                goal: goal,
+                                highlightedLabel: nil,
+                                snapshot: snapshot,
+                                settings: self.settings,
+                                memoryContext: self.activeMemoryContext(),
+                                onTextUpdate: { [weak self] partial in
+                                    Task { @MainActor [weak self] in
+                                        self?.cursorBubbleText = partial
+                                        self?.lastAssistantMessage = partial
+                                    }
+                                }
+                            )
+                        }
+                        if !replyText.isEmpty {
+                            self.lastAssistantMessage = replyText
+                            self.cursorBubbleText = replyText
+                            self.appendLog(.gemini, replyText)
+                        }
+                        if self.settings.speakResponsesAloud && !replyText.isEmpty {
+                            self.talkBackEngine.speak(replyText)
                         }
                         self.state = .summoned
-                        self.scheduleBubbleAutoHide(for: turn.text, isQuickActionCompletion: false)
+                        self.scheduleBubbleAutoHide(for: replyText, isQuickActionCompletion: false)
                         self.scheduleHUDAutoHide()
                         return
                     }
 
                     var didExecuteDesktopAction = false
+                    var focusedBoxLabel: String?
 
                     // Enforce at most 1 highlight box even in Smart Auto mode
                     if let singleBox = Self.selectSingleFocusedBox(from: turn.actions, near: focusCursor),
                        case .annotateBox(let rect, let label) = singleBox.kind {
+                        focusedBoxLabel = label
                         self.annotations = [OverlayAnnotation(kind: .box, rect: rect, label: label)]
                     }
 
@@ -1189,12 +1239,31 @@ public final class KiteCoordinator: ObservableObject {
                         }
                     }
 
-                    // If this turn only drew a highlight box (no desktop actions), we're done!
+                    // If this turn only drew a highlight box (no desktop actions), ensure we ALWAYS show a clear text answer!
                     if !didExecuteDesktopAction {
+                        if self.lastAssistantMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            let fallback = try await self.computerUseAgent.streamTextAnswerFallback(
+                                goal: goal,
+                                highlightedLabel: focusedBoxLabel,
+                                snapshot: snapshot,
+                                settings: self.settings,
+                                memoryContext: self.activeMemoryContext(),
+                                onTextUpdate: { [weak self] partial in
+                                    Task { @MainActor [weak self] in
+                                        self?.cursorBubbleText = partial
+                                        self?.lastAssistantMessage = partial
+                                    }
+                                }
+                            )
+                            let finalAnswer = !fallback.isEmpty ? fallback : (focusedBoxLabel ?? "Analyzed what's on your screen.")
+                            self.lastAssistantMessage = finalAnswer
+                            self.cursorBubbleText = finalAnswer
+                            self.appendLog(.gemini, finalAnswer)
+                        }
                         if self.settings.speakResponsesAloud && !self.lastAssistantMessage.isEmpty {
                             self.talkBackEngine.speak(self.lastAssistantMessage)
                         }
-                        self.state = self.annotations.isEmpty ? .summoned : .guiding("Focused area")
+                        self.state = self.annotations.isEmpty ? .summoned : .guiding(focusedBoxLabel ?? "Focused area")
                         self.scheduleBubbleAutoHide(for: self.lastAssistantMessage, isQuickActionCompletion: false)
                         self.scheduleHUDAutoHide()
                         return

@@ -325,14 +325,14 @@ public struct KiteCursorStarView: View {
                 }
                 .padding(.top, max(4, Self.starCenterInset - max(28, starSize + 4) / 2))
                 .padding(.horizontal, max(4, Self.starCenterInset - max(28, starSize + 4) / 2))
-                .frame(width: Self.expandedSize.width, height: Self.expandedSize.height, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 AnimatedGeminiSparkle(
                     state: coordinator.state,
                     audioLevel: effectiveAudioLevel,
                     size: starSize
                 )
-                .frame(width: Self.compactSize.width, height: Self.compactSize.height)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             }
         }
         .animation(.spring(response: 0.22, dampingFraction: 0.85), value: showBubble)

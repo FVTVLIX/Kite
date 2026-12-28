@@ -672,4 +672,53 @@ final class KiteTests: XCTestCase {
         XCTAssertNil(ReleaseUpdateChecker.latestUpdate(from: releases, currentVersion: "0.4.0-alpha"))
         XCTAssertNil(ReleaseUpdateChecker.latestUpdate(from: releases, currentVersion: "0.3.0-alpha", includePrereleases: false))
     }
+
+    func testSSEParserSkipsThoughtPartsAndUsesHigherOutputBudget() {
+        let sseWithThought = #"data: {"candidates":[{"content":{"parts":[{"text":"Internal reasoning...","thought":true},{"text":"I see Safari open to GitHub."}]}}]}"#
+        let parsed = GeminiComputerUseAgent.parseSSEDataLine(sseWithThought)
+        XCTAssertEqual(parsed?.text, "I see Safari open to GitHub.")
+
+        let snap = ScreenContextSnapshot(
+            jpegData: Data([0x01]),
+            displayBounds: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            scaleFactor: 2.0,
+            activeAppName: "Safari",
+            activeAppBundleID: "com.apple.Safari",
+            activeWindowTitle: "Home",
+            focusedElementSummary: "",
+            redactedWindowCount: 0
+        )
+        let body = GeminiComputerUseAgent.buildGenerateContentBody(
+            goal: "What do you see?",
+            mode: .auto,
+            snapshot: snap,
+            history: [],
+            apiMode: .structuredTools
+        )
+        let genConfig = body["generationConfig"] as? [String: Any]
+        XCTAssertEqual(genConfig?["maxOutputTokens"] as? Int, 2048)
+    }
+
+    @MainActor
+    func testStarWindowExpandsAndShrinksWithoutNSHostingViewClamping() {
+        let coord = KiteCoordinator()
+        let controller = OverlayWindowController(coordinator: coord, onOpenSettings: {})
+
+        coord.isStarVisible = true
+        coord.cursorBubbleText = ""
+        coord.state = .summoned
+        controller.syncDynamicWindows()
+        XCTAssertEqual(controller.debugStarWindowFrame?.size, KiteCursorStarView.compactSize)
+
+        // When a reply streams in, starWindow must expand to full bubble size (never clamped at 48x48!)
+        coord.cursorBubbleText = "I see your browser showing the Kite repository."
+        controller.syncDynamicWindows()
+        XCTAssertEqual(controller.debugStarWindowFrame?.size, KiteCursorStarView.expandedSize)
+
+        // After bubble hides, starWindow shrinks cleanly back to compact 48x48
+        coord.cursorBubbleText = ""
+        coord.state = .summoned
+        controller.syncDynamicWindows()
+        XCTAssertEqual(controller.debugStarWindowFrame?.size, KiteCursorStarView.compactSize)
+    }
 }
