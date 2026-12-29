@@ -939,4 +939,69 @@ final class KiteTests: XCTestCase {
         ctx.fill(CGRect(x: w / 2, y: 0, width: w / 2, height: h))
         return ctx.makeImage()!
     }
+
+    @MainActor
+    func testNotchHotZoneGeometryAndPresentationTransitions() {
+        let notchedFrame = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let notchedVisible = CGRect(x: 0, y: 0, width: 1512, height: 945)
+
+        // Center of physical MacBook notch triggers
+        XCTAssertTrue(KiteCoordinator.isPointInNotchHotZone(
+            NSPoint(x: 756, y: 970),
+            screenFrame: notchedFrame,
+            visibleFrame: notchedVisible,
+            hasPhysicalNotch: true
+        ))
+        // Far left/right menu bar items do NOT trigger
+        XCTAssertFalse(KiteCoordinator.isPointInNotchHotZone(
+            NSPoint(x: 120, y: 970),
+            screenFrame: notchedFrame,
+            visibleFrame: notchedVisible,
+            hasPhysicalNotch: true
+        ))
+        XCTAssertFalse(KiteCoordinator.isPointInNotchHotZone(
+            NSPoint(x: 1420, y: 970),
+            screenFrame: notchedFrame,
+            visibleFrame: notchedVisible,
+            hasPhysicalNotch: true
+        ))
+        // Middle of screen does NOT trigger
+        XCTAssertFalse(KiteCoordinator.isPointInNotchHotZone(
+            NSPoint(x: 756, y: 500),
+            screenFrame: notchedFrame,
+            visibleFrame: notchedVisible,
+            hasPhysicalNotch: true
+        ))
+
+        // External flat display: top 14pt center triggers
+        let flatFrame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let flatVisible = CGRect(x: 0, y: 0, width: 1920, height: 1055)
+        XCTAssertTrue(KiteCoordinator.isPointInNotchHotZone(
+            NSPoint(x: 960, y: 1076),
+            screenFrame: flatFrame,
+            visibleFrame: flatVisible,
+            hasPhysicalNotch: false
+        ))
+        XCTAssertFalse(KiteCoordinator.isPointInNotchHotZone(
+            NSPoint(x: 960, y: 1050),
+            screenFrame: flatFrame,
+            visibleFrame: flatVisible,
+            hasPhysicalNotch: false
+        ))
+
+        // Presentation state machine: .hidden -> .peeking -> .expanded -> .hidden
+        let coord = KiteCoordinator()
+        XCTAssertEqual(coord.notchPresentation, .hidden)
+        coord.peekNotch()
+        XCTAssertEqual(coord.notchPresentation, .peeking)
+        XCTAssertFalse(coord.isSummoned)
+
+        coord.summon()
+        XCTAssertEqual(coord.notchPresentation, .expanded)
+        XCTAssertTrue(coord.isSummoned)
+
+        coord.dismiss()
+        XCTAssertEqual(coord.notchPresentation, .hidden)
+        XCTAssertFalse(coord.isSummoned)
+    }
 }

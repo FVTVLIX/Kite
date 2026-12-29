@@ -40,6 +40,14 @@ public enum CompanionState: Equatable, Sendable {
     }
 }
 
+// MARK: - Dynamic Top-Notch Presentation State
+
+public enum NotchPresentation: String, Equatable, Sendable {
+    case hidden
+    case peeking
+    case expanded
+}
+
 // MARK: - Interaction Modes
 
 public enum KiteMode: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -110,7 +118,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var followCursorWhenActive: Bool = true
     public var showCursorSpeechBubble: Bool = true
     public var summonHUDNearCursor: Bool = false
-    public var enableCursorShakeSummon: Bool = true
+    public var enableNotchHoverPeek: Bool = true
+    public var enableCursorShakeSummon: Bool = false
     public var speakResponsesAloud: Bool = false
     public var hudAutoHideSeconds: Double = 12.0
     public var bubbleAutoHideSeconds: Double = 6.0
@@ -150,6 +159,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         followCursorWhenActive = try c.decodeIfPresent(Bool.self, forKey: .followCursorWhenActive) ?? defaults.followCursorWhenActive
         showCursorSpeechBubble = try c.decodeIfPresent(Bool.self, forKey: .showCursorSpeechBubble) ?? defaults.showCursorSpeechBubble
         summonHUDNearCursor = try c.decodeIfPresent(Bool.self, forKey: .summonHUDNearCursor) ?? defaults.summonHUDNearCursor
+        enableNotchHoverPeek = try c.decodeIfPresent(Bool.self, forKey: .enableNotchHoverPeek) ?? defaults.enableNotchHoverPeek
         enableCursorShakeSummon = try c.decodeIfPresent(Bool.self, forKey: .enableCursorShakeSummon) ?? defaults.enableCursorShakeSummon
         speakResponsesAloud = try c.decodeIfPresent(Bool.self, forKey: .speakResponsesAloud) ?? defaults.speakResponsesAloud
         hudAutoHideSeconds = try c.decodeIfPresent(Double.self, forKey: .hudAutoHideSeconds) ?? defaults.hudAutoHideSeconds

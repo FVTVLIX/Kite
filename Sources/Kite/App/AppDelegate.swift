@@ -168,15 +168,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
-        coordinator.$isSummoned
+        coordinator.$notchPresentation
             .removeDuplicates()
             .receive(on: RunLoop.main)
-            .sink { [weak self] summoned in
-                if summoned {
-                    self?.overlayController?.show()
-                } else {
-                    self?.overlayController?.hide()
-                }
+            .sink { [weak self] presentation in
+                self?.overlayController?.setNotchPresentation(presentation)
             }
             .store(in: &cancellables)
 

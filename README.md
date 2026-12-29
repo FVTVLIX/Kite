@@ -80,7 +80,8 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
 | **`⌥1` – `⌥9`** | Run any custom saved workflow bound to that shortcut in Settings → Memory |
 | **`Esc`** | Dismiss active bubble/highlight (press again to hide the notch bar; cursor Kite Star stays visible) |
 | **`⌥Esc`** | Emergency kill switch — immediately stops active automation or voice sessions |
-| **Wiggle cursor** | Rapidly shake your cursor back and forth to summon the Top-Notch prompt bar |
+| **Hover top notch** | Smoothly peek the Kite notch lip (click or linger to expand into chat) |
+| **Wiggle cursor** | Optional: enable in Settings → General to summon by wiggling your cursor |
 | **Menu bar Kite Star** | Quick access to Settings, Live Voice toggle, cursor visibility, and Quit |
 
 ---

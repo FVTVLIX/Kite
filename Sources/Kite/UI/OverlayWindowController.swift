@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Borderless floating panel docked at the MacBook Top Notch that accepts keyboard input
-/// and handles `Escape` cleanly to dismiss the bubble or notch HUD immediately.
+/// and handles `Escape` cleanly to dismiss the bubble or retract back into the notch.
 final class KiteFloatingPanel: NSPanel {
     var onEscapePressed: (() -> Void)?
 
@@ -14,12 +14,22 @@ final class KiteFloatingPanel: NSPanel {
     }
 }
 
+/// Shares exact physical MacBook notch vs. flat external monitor metrics with `KiteHUDView`.
+@MainActor
+public final class NotchWindowMetrics: ObservableObject {
+    @Published public var hasPhysicalNotch: Bool = false
+    @Published public var notchHeight: CGFloat = 0
+
+    public init() {}
+}
+
 /// Controls the three floating Kite windows for buttery-smooth 120Hz performance:
-/// 1) Tiny dedicated `starWindow` (`48×48` at rest, `372×260` when bubble is visible) that moves
+/// 1) Tiny dedicated `starWindow` (`48×48` at rest, `304×196` when bubble is visible) that moves
 ///    via hardware-accelerated `setFrameOrigin` with ZERO SwiftUI redraws and ZERO browser lag!
 /// 2) On-demand full-screen `overlayWindow` (`annotations`, `edgeAura`, `regionSelect`) that stays
 ///    completely ordered OUT (0% WindowServer cost) whenever no highlight/lasso/aura is active!
-/// 3) Top-Notch docked floating Command Capsule (`hudPanel`) that drops down smoothly and auto-hides.
+/// 3) Dynamic Island / HeyClicky Top-Notch Panel (`hudPanel`) that peeks out on notch hover,
+///    blooms smoothly into the adaptive iOS-style chat window, and retracts back into the notch.
 @MainActor
 public final class OverlayWindowController {
     private var starWindow: NSWindow?
@@ -29,6 +39,8 @@ public final class OverlayWindowController {
 
     private var overlayWindow: NSWindow?
     private var hudPanel: KiteFloatingPanel?
+    private let notchMetrics = NotchWindowMetrics()
+    private var currentNotchPresentation: NotchPresentation = .hidden
     private let coordinator: KiteCoordinator
     private let onOpenSettings: () -> Void
 
@@ -37,16 +49,18 @@ public final class OverlayWindowController {
         self.onOpenSettings = onOpenSettings
 
         coordinator.hudScreenRectProvider = { [weak self] in
-            guard let panel = self?.hudPanel, panel.isVisible else { return nil }
+            guard let self, let panel = self.hudPanel, panel.isVisible else { return nil }
             var frame = panel.frame
-            // The notch capsule lives at the TOP of the 360pt panel; keep lower transparent space click-through
-            if self?.coordinator.chatMessages.isEmpty == true
-                && self?.coordinator.lastAssistantMessage.isEmpty == true
-                && self?.coordinator.pendingConfirmation == nil
-                && self?.coordinator.isAutomationRunning == false
-                && self?.coordinator.isGuidedTourActive == false
-                && self?.coordinator.activeWalkthroughSteps.isEmpty == true {
-                let topHeight: CGFloat = 86
+            if self.coordinator.notchPresentation == .peeking {
+                return frame
+            }
+            // Keep lower transparent area click-through when only the compact notch capsule is open
+            if self.coordinator.chatMessages.isEmpty
+                && self.coordinator.pendingConfirmation == nil
+                && !self.coordinator.isAutomationRunning
+                && !self.coordinator.isGuidedTourActive
+                && self.coordinator.activeWalkthroughSteps.isEmpty {
+                let topHeight: CGFloat = self.notchMetrics.hasPhysicalNotch ? (self.notchMetrics.notchHeight + 110) : 116
                 frame.origin.y = frame.maxY - topHeight
                 frame.size.height = topHeight
             }
@@ -58,7 +72,6 @@ public final class OverlayWindowController {
         }
     }
 
-    /// Kept for API compatibility; corner launcher button is removed so only the cursor Star & Top Notch HUD appear.
     public func setLauncherVisible(_ visible: Bool) {
         // Intentionally no bottom-right corner icon.
     }
@@ -108,20 +121,43 @@ public final class OverlayWindowController {
         }
     }
 
-    public func show() {
-        let screen = targetScreen()
-        ensureHUDPanel(on: screen)
-        syncDynamicWindows()
+    // MARK: - 3-State Dynamic Notch Presentation (.hidden / .peeking / .expanded)
 
-        positionNotchHUD(on: screen, animated: true)
-        NSApp.activate(ignoringOtherApps: true)
-        hudPanel?.makeKeyAndOrderFront(nil)
+    public func setNotchPresentation(_ presentation: NotchPresentation) {
+        let previous = currentNotchPresentation
+        currentNotchPresentation = presentation
+
+        switch presentation {
+        case .hidden:
+            retractNotchPanel()
+            syncDynamicWindows()
+
+        case .peeking:
+            let screen = targetScreen()
+            ensureHUDPanel(on: screen)
+            updateNotchMetrics(for: screen)
+            syncDynamicWindows()
+            positionNotchPanel(for: .peeking, on: screen, fromPrevious: previous)
+            // Peek WITHOUT stealing keyboard focus from the user's active app!
+            hudPanel?.orderFrontRegardless()
+
+        case .expanded:
+            let screen = targetScreen()
+            ensureHUDPanel(on: screen)
+            updateNotchMetrics(for: screen)
+            syncDynamicWindows()
+            positionNotchPanel(for: .expanded, on: screen, fromPrevious: previous)
+            NSApp.activate(ignoringOtherApps: true)
+            hudPanel?.makeKeyAndOrderFront(nil)
+        }
     }
 
-    /// Hides only the Top Notch HUD bar, keeping the tiny cursor Kite Star visible whenever `isStarVisible` is true!
+    public func show() {
+        setNotchPresentation(.expanded)
+    }
+
     public func hide() {
-        hudPanel?.orderOut(nil)
-        syncDynamicWindows()
+        setNotchPresentation(.hidden)
     }
 
     public func setRegionSelectActive(_ active: Bool) {
@@ -140,9 +176,8 @@ public final class OverlayWindowController {
         } else {
             NSCursor.pop()
             syncDynamicWindows()
-            if coordinator.isSummoned {
-                positionNotchHUD(on: screen, animated: false)
-                hudPanel?.makeKeyAndOrderFront(nil)
+            if coordinator.notchPresentation == .expanded {
+                setNotchPresentation(.expanded)
             }
         }
     }
@@ -171,12 +206,11 @@ public final class OverlayWindowController {
             }
 
             let starLocalX = flipLeft ? (size.width - inset) : inset
-            let starLocalY = size.height - inset // top-anchored inside AppKit bottom-left coordinates
+            let starLocalY = size.height - inset
 
             var originX = round(center.x - starLocalX)
             var originY = round(center.y - starLocalY)
 
-            // Keep expanded bubble readable inside screen bounds
             originX = min(max(originX, screen.frame.minX + 8), screen.frame.maxX - size.width - 8)
             originY = min(max(originY, screen.frame.minY + 12), screen.frame.maxY - size.height - 8)
 
@@ -195,7 +229,6 @@ public final class OverlayWindowController {
                 currentStarExpanded = false
                 win.setFrame(NSRect(origin: origin, size: size), display: true)
             } else {
-                // Pure GPU WindowServer origin move — zero SwiftUI diffing, zero redraws!
                 win.setFrameOrigin(origin)
             }
         }
@@ -209,6 +242,17 @@ public final class OverlayWindowController {
 
     private func targetScreen() -> NSScreen {
         screenContaining(NSEvent.mouseLocation)
+    }
+
+    private func updateNotchMetrics(for screen: NSScreen) {
+        let hasNotch = screen.auxiliaryTopLeftArea != nil && screen.auxiliaryTopRightArea != nil
+        let height = hasNotch ? max(30, screen.frame.maxY - screen.visibleFrame.maxY) : 0
+        if notchMetrics.hasPhysicalNotch != hasNotch {
+            notchMetrics.hasPhysicalNotch = hasNotch
+        }
+        if abs(notchMetrics.notchHeight - height) > 0.5 {
+            notchMetrics.notchHeight = height
+        }
     }
 
     private func ensureStarWindow() {
@@ -229,7 +273,6 @@ public final class OverlayWindowController {
         win.maxSize = NSSize(width: 440, height: 340)
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let hosting = NSHostingView(rootView: KiteCursorStarView(coordinator: coordinator, layout: starLayout))
-        // Critical: prevent NSHostingView from locking NSWindow.maxSize to 48x48 when compact!
         hosting.sizingOptions = []
         win.contentView = hosting
         self.starWindow = win
@@ -251,7 +294,6 @@ public final class OverlayWindowController {
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let hosting = NSHostingView(rootView: KiteOverlayView(coordinator: coordinator))
         hosting.sizingOptions = []
-        // Critical: disable macOS safe-area insets (notch / menu bar) so (0,0) aligns pixel-for-pixel with ScreenCaptureKit!
         hosting.safeAreaRegions = []
         win.contentView = hosting
         self.overlayWindow = win
@@ -260,7 +302,7 @@ public final class OverlayWindowController {
     private func ensureHUDPanel(on screen: NSScreen) {
         guard hudPanel == nil else { return }
         let panel = KiteFloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 520),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 540),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -268,7 +310,7 @@ public final class OverlayWindowController {
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = false
-        panel.isMovableByWindowBackground = true
+        panel.isMovableByWindowBackground = false
         panel.level = .statusBar
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -282,50 +324,84 @@ public final class OverlayWindowController {
         }
 
         let hosting = NSHostingView(
-            rootView: KiteHUDView(coordinator: coordinator, onOpenSettings: onOpenSettings)
+            rootView: KiteHUDView(
+                coordinator: coordinator,
+                notchMetrics: notchMetrics,
+                onOpenSettings: onOpenSettings
+            )
         )
         hosting.sizingOptions = []
+        hosting.safeAreaRegions = []
         hosting.translatesAutoresizingMaskIntoConstraints = false
         panel.contentView = hosting
         self.hudPanel = panel
-        positionNotchHUD(on: screen, animated: false)
     }
 
-    /// Exposed for unit testing window expansion without clipping.
-    public var debugStarWindowFrame: CGRect? {
-        starWindow?.frame
-    }
-
-    /// Positions the floating capsule centered under the MacBook notch on notched displays,
-    /// or cleanly below the menu bar on external flat monitors.
-    private func positionNotchHUD(on screen: NSScreen, animated: Bool) {
+    private func positionNotchPanel(
+        for state: NotchPresentation,
+        on screen: NSScreen,
+        fromPrevious previous: NotchPresentation
+    ) {
         guard let panel = hudPanel else { return }
         let full = screen.frame
         let visible = screen.visibleFrame
-        let width: CGFloat = 520
-        let height: CGFloat = 520
+        let hasNotch = notchMetrics.hasPhysicalNotch
+        let notchH = notchMetrics.notchHeight
 
-        let x = full.midX - width / 2
-        // Detect physical MacBook notch (auxiliary top-left & top-right safe areas exist around the notch)
-        let hasPhysicalNotch = screen.auxiliaryTopLeftArea != nil && screen.auxiliaryTopRightArea != nil
-        // Slight clean floating pop-out margin beneath the notch/menu bar
-        let topGap: CGFloat = hasPhysicalNotch ? 8 : 14
-        let topEdge = visible.maxY - topGap
-        let finalFrame = NSRect(x: x, y: topEdge - height, width: width, height: height)
+        // On notched MacBooks, draw flush with screen.frame.maxY above the menu bar so Kite merges organically with the hardware notch!
+        panel.level = hasNotch
+            ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)
+            : .statusBar
 
-        if animated {
-            let startFrame = NSRect(x: x, y: topEdge - height + 18, width: width, height: height)
+        let topAnchorY: CGFloat = hasNotch ? full.maxY : (visible.maxY - 6)
+        let targetWidth: CGFloat = (state == .peeking) ? 286 : 504
+        let targetHeight: CGFloat = (state == .peeking) ? (notchH + 56) : (notchH + 516)
+        let targetX = round(full.midX - targetWidth / 2)
+        let finalFrame = NSRect(x: targetX, y: topAnchorY - targetHeight, width: targetWidth, height: targetHeight)
+
+        if previous == .hidden {
+            // Glide smoothly downward out of the notch edge
+            let slideOffset: CGFloat = (state == .peeking) ? 20 : 28
+            let startFrame = NSRect(x: targetX, y: finalFrame.origin.y + slideOffset, width: targetWidth, height: targetHeight)
             panel.alphaValue = 0
             panel.setFrame(startFrame, display: true)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = (state == .peeking) ? 0.24 : 0.28
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                panel.animator().alphaValue = 1
+                panel.animator().setFrame(finalFrame, display: true)
+            }
+        } else {
+            // Smoothly morph directly from .peeking -> .expanded (or reposition) without blinking!
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.26
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 panel.animator().alphaValue = 1
                 panel.animator().setFrame(finalFrame, display: true)
             }
-        } else {
-            panel.alphaValue = 1
-            panel.setFrame(finalFrame, display: true)
         }
+    }
+
+    private func retractNotchPanel() {
+        guard let panel = hudPanel, panel.isVisible else { return }
+        var retracted = panel.frame
+        retracted.origin.y += 18
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.19
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0
+            panel.animator().setFrame(retracted, display: true)
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.currentNotchPresentation == .hidden else { return }
+                self.hudPanel?.orderOut(nil)
+                self.hudPanel?.alphaValue = 1
+            }
+        })
+    }
+
+    /// Exposed for unit testing window expansion without clipping.
+    public var debugStarWindowFrame: CGRect? {
+        starWindow?.frame
     }
 }

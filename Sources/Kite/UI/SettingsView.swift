@@ -246,6 +246,7 @@ public struct SettingsView: View {
                 }
                 Toggle("Star follows cursor", isOn: $coordinator.settings.followCursorWhenActive)
                 Toggle("Show streaming cursor bubble", isOn: $coordinator.settings.showCursorSpeechBubble)
+                Toggle("Hover into top notch to peek Kite", isOn: $coordinator.settings.enableNotchHoverPeek)
                 Toggle("Wiggle cursor to summon notch bar", isOn: $coordinator.settings.enableCursorShakeSummon)
                 Toggle("Speak replies aloud", isOn: $coordinator.settings.speakResponsesAloud)
             }
