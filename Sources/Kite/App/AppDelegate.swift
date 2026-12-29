@@ -151,7 +151,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeyManager.onDictateToggle = { [weak self] in
             self?.coordinator.toggleDictation()
         }
+        hotkeyManager.onWorkflowHotkey = { [weak self] digit in
+            guard let self, let wf = self.coordinator.memoryStore.workflow(forHotkeyDigit: digit) else { return }
+            self.coordinator.runWorkflow(wf)
+        }
         hotkeyManager.register()
+        hotkeyManager.registerWorkflowHotkeys(coordinator.memoryStore.workflows.compactMap(\.hotkeyDigit))
     }
 
     private func bindCoordinator() {
@@ -208,8 +213,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         coordinator.memoryStore.$workflows
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
+            .sink { [weak self] workflows in
                 self?.rebuildWorkflowsMenu()
+                self?.hotkeyManager.registerWorkflowHotkeys(workflows.compactMap(\.hotkeyDigit))
             }
             .store(in: &cancellables)
     }
@@ -225,8 +231,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         for wf in workflows {
+            let hkSuffix = wf.hotkeyDigit.map { " · ⌥\($0)" } ?? ""
             let item = NSMenuItem(
-                title: "\(wf.name)  (/\((wf.trigger)))",
+                title: "\(wf.name)  (/\((wf.trigger))\(hkSuffix))",
                 action: #selector(runMenuWorkflow(_:)),
                 keyEquivalent: ""
             )

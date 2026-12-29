@@ -860,4 +860,83 @@ final class KiteTests: XCTestCase {
         XCTAssertFalse(coord.isAutopilotActive)
         XCTAssertFalse(emittedPoints.isEmpty)
     }
+
+    func testSmartContextSuggestionsAdaptToActiveAppAndRegion() {
+        let browserChips = SmartContextSuggestions.chips(forAppName: "Google Chrome")
+        XCTAssertEqual(browserChips.count, 3)
+        XCTAssertEqual(browserChips.first?.title, "Tour Page")
+
+        let devChips = SmartContextSuggestions.chips(forAppName: "Xcode")
+        XCTAssertEqual(devChips.first?.title, "Spot Issue")
+
+        let mailChips = SmartContextSuggestions.chips(forAppName: "Mail")
+        XCTAssertEqual(mailChips.first?.title, "Draft Reply")
+
+        let regionChips = SmartContextSuggestions.chips(forAppName: "Safari", hasSelectedRegion: true)
+        XCTAssertEqual(regionChips.first?.title, "Explain Area")
+    }
+
+    @MainActor
+    func testWorkflowHotkeyUniquenessAndLegacyDecoding() throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kite-wf-hk-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let store = MemoryAndWorkflowStore(storageURL: tempURL)
+        let wf1 = store.upsertWorkflow(name: "Morning", trigger: "morning", instructions: "Open Calendar", hotkeyDigit: 1)
+        let wf2 = store.upsertWorkflow(name: "Focus", trigger: "focus", instructions: "Pause music", hotkeyDigit: 1)
+
+        // Assigning ⌥1 to wf2 clears ⌥1 from wf1 so hotkeys never conflict
+        XCTAssertEqual(store.workflow(forHotkeyDigit: 1)?.id, wf2?.id)
+        XCTAssertNil(store.workflows.first(where: { $0.id == wf1?.id })?.hotkeyDigit)
+
+        // Legacy JSON without hotkeyDigit decodes cleanly
+        let legacyJSON = #"{"name":"Old","trigger":"old","instructions":"Do thing","preferredMode":"Smart Auto"}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(KiteWorkflow.self, from: legacyJSON)
+        XCTAssertNil(decoded.hotkeyDigit)
+        XCTAssertEqual(decoded.trigger, "old")
+    }
+
+    func testRicherMacOSIntegrationsToolParsingAndPerceptualHash() {
+        let media = GeminiComputerUseAgent.parseFunctionCall(
+            name: "control_media",
+            args: ["command": .string("pause"), "app": .string("Spotify"), "intent": .string("Pause Spotify")]
+        )
+        XCTAssertEqual(media?.kind, .controlMedia(command: "pause", app: "Spotify"))
+
+        let msg = GeminiComputerUseAgent.parseFunctionCall(
+            name: "draft_message",
+            args: ["recipient": .string("555-0100"), "body": .string("On my way!"), "intent": .string("Draft text")]
+        )
+        XCTAssertEqual(msg?.kind, .draftMessage(recipient: "555-0100", body: "On my way!"))
+
+        let tabs = GeminiComputerUseAgent.parseFunctionCall(
+            name: "browser_tabs",
+            args: ["action": .string("list"), "intent": .string("List browser tabs")]
+        )
+        XCTAssertEqual(tabs?.kind, .browserTabs(action: "list", url: nil))
+
+        // Verify perceptual hash detects real visual difference between distinct images
+        let imgA = makeTestCGImage(leftWhite: true)
+        let imgB = makeTestCGImage(leftWhite: false)
+        let hashA1 = ScreenContextService.perceptualHash(of: imgA)
+        let hashA2 = ScreenContextService.perceptualHash(of: imgA)
+        let hashB = ScreenContextService.perceptualHash(of: imgB)
+        XCTAssertEqual(ScreenContextService.hammingDistance(hashA1, hashA2), 0)
+        XCTAssertGreaterThan(ScreenContextService.hammingDistance(hashA1, hashB), 10)
+    }
+
+    private func makeTestCGImage(leftWhite: Bool) -> CGImage {
+        let w = 32, h = 32
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        ctx.setFillColor(leftWhite ? CGColor(red: 1, green: 1, blue: 1, alpha: 1) : CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w / 2, height: h))
+        ctx.setFillColor(leftWhite ? CGColor(red: 0, green: 0, blue: 0, alpha: 1) : CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: w / 2, y: 0, width: w / 2, height: h))
+        return ctx.makeImage()!
+    }
 }

@@ -944,6 +944,12 @@ public final class KiteCoordinator: ObservableObject {
         submitPrompt()
     }
 
+    public func runContextChip(_ chip: ContextQuickChip) {
+        noteHUDInteraction()
+        promptText = chip.prompt
+        submitPrompt()
+    }
+
     public func toggleLiveScreenShare() {
         isLiveScreenShareEnabled.toggle()
         guard isLiveSessionActive else { return }
@@ -1417,6 +1423,9 @@ public final class KiteCoordinator: ObservableObject {
         activeTask = Task { [weak self] in
             guard let self else { return }
             var history: [String] = self.buildConversationContext()
+            var previousHash: UInt64?
+            var previousWindowTitle: String = ""
+            var lastStepExecutedGUIInput = false
             self.isAutomationRunning = true
             self.isAutomationPaused = false
             self.stepOnceRequested = false
@@ -1453,6 +1462,19 @@ public final class KiteCoordinator: ObservableObject {
                     )
                     self.lastCaptureDisplayBounds = snapshot.displayBounds
                     try Task.checkCancellation()
+
+                    // Post-action visual verification: detect when a prior GUI click/shortcut didn't change the screen
+                    if lastStepExecutedGUIInput, let prevHash = previousHash, snapshot.perceptualHash != 0 {
+                        let dist = ScreenContextService.hammingDistance(prevHash, snapshot.perceptualHash)
+                        if dist <= 1 && snapshot.activeWindowTitle == previousWindowTitle {
+                            let hint = "Verification note: The screen did not visibly change after the previous action—verify the exact element_id/coordinates, try clicking a different control, or scroll first."
+                            history.append(hint)
+                            self.appendLog(.system, "Screen unchanged after step \(step - 1); guiding retry.")
+                        }
+                    }
+                    previousHash = snapshot.perceptualHash
+                    previousWindowTitle = snapshot.activeWindowTitle
+                    lastStepExecutedGUIInput = false
 
                     let turn = try await self.computerUseAgent.streamNextActions(
                         goal: goal,
@@ -1610,13 +1632,24 @@ public final class KiteCoordinator: ObservableObject {
 
                         let actionResult = try await self.inputExecutor.execute(action, displayBounds: snapshot.displayBounds)
                         didExecuteDesktopAction = true
-                        history.append("Executed: \(action.intent)")
+                        switch action.kind {
+                        case .click, .doubleClick, .rightClick, .drag, .typeText, .pressKey, .scroll:
+                            lastStepExecutedGUIInput = true
+                        default:
+                            break
+                        }
+                        if let actionResult, !actionResult.isEmpty {
+                            history.append("Executed: \(action.intent) -> \(actionResult.prefix(220))")
+                        } else {
+                            history.append("Executed: \(action.intent)")
+                        }
 
                         // Instant single-shot native macOS actions complete cleanly without extra loop churn
                         switch action.kind {
                         case .openApp, .openURL, .insertText, .copyToClipboard,
                              .createNote, .createReminder, .createCalendarEvent,
-                             .draftEmail, .revealInFinder, .runShortcut:
+                             .draftEmail, .draftMessage, .controlMedia, .browserTabs,
+                             .revealInFinder, .runShortcut:
                             if turn.actions.count == 1 {
                                 let msg = !turn.text.isEmpty ? turn.text : (actionResult ?? action.intent)
                                 self.lastAssistantMessage = msg

@@ -66,6 +66,7 @@ public enum SafetyGate {
         switch action.kind {
         case .annotateBox, .annotateArrow, .clearAnnotations, .copyToClipboard,
              .createNote, .createReminder, .createCalendarEvent, .draftEmail, .revealInFinder,
+             .controlMedia, .draftMessage, .browserTabs,
              .saveMemory, .forgetMemory, .saveWorkflow, .showWalkthrough, .guidedTour,
              .wait, .finish, .move:
             return nil
@@ -181,6 +182,12 @@ public final class DesktopInputExecutor: @unchecked Sendable {
             return try await MacOSIntegrationTools.revealInFinder(path: path)
         case .runShortcut(let name, let input):
             return try await MacOSIntegrationTools.runShortcut(name: name, input: input)
+        case .controlMedia(let command, let app):
+            return try await MacOSIntegrationTools.controlMedia(command: command, app: app)
+        case .draftMessage(let recipient, let body):
+            return try await MacOSIntegrationTools.draftMessage(recipient: recipient, body: body)
+        case .browserTabs(let action, let url):
+            return try await MacOSIntegrationTools.browserTabs(action: action, url: url)
         default:
             break
         }
@@ -259,6 +266,7 @@ public final class DesktopInputExecutor: @unchecked Sendable {
 
         case .openApp, .openURL, .copyToClipboard,
              .createNote, .createReminder, .createCalendarEvent, .draftEmail, .revealInFinder, .runShortcut,
+             .controlMedia, .draftMessage, .browserTabs,
              .saveMemory, .forgetMemory, .saveWorkflow:
             return nil
 

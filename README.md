@@ -3,7 +3,7 @@
 [![macOS CI](https://github.com/FVTVLIX/Kite/actions/workflows/ci.yml/badge.svg)](https://github.com/FVTVLIX/Kite/actions/workflows/ci.yml)
 
 > [!WARNING]
-> **Work in Progress (Early Alpha Preview — `v0.3.0-alpha`)**
+> **Work in Progress (Early Alpha Preview — `v0.4.0-alpha`)**
 > Kite is under active development. Features, animations, keyboard shortcuts, and internal APIs are still evolving, and you may encounter rough edges. Early testing, bug reports, and feedback are very welcome!
 
 A pure **Swift / SwiftUI** native macOS cursor companion and desktop action pilot — powered by **Google Gemini APIs**.
@@ -33,8 +33,8 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
 
 ### 1. Cursor-Attached Visual Companion
 - **Always-Visible Cursor Kite Star (Zero-Lag Native Tracking)**: A subtle, soft-tipped `24pt` 4-color Kite Star lives in its own lightweight `48×48` hardware-accelerated floating window driven directly by macOS mouse events (zero SwiftUI redraws during movement, zero full-screen WindowServer overdraw over browsers, and seamless multi-monitor support). It stays completely stationary while idle and animates (spins, glimmers, and shuffles colors) only when Kite is thinking, listening, or acting.
-- **Real-Time Streaming Cursor Bubble**: Responses stream word-by-word via Server-Sent Events (`streamGenerateContent?alt=sse`) inside a luminous color-shifting bubble right next to the star, then automatically fade away once your task is done.
-- **Top-Notch Prompt Capsule**: Drops smoothly from the top notch with a slow-flowing 4-color perimeter glow and auto-hides after inactivity while keeping the Kite Star visible on your cursor.
+- **Compact HeyClicky-Style Cursor Bubble & Fluid Hover-Tour**: Responses stream word-by-word (`streamGenerateContent?alt=sse`) inside a sleek `11.5pt` luminous color-shifting bubble right next to the Kite Star. For screen overviews (`guided_tour`), the Kite Star glides fluidly across 2–4 key areas with a protected hover hold, breathing contrast-halo highlights (`box_2d` grounded), and a smooth live-tracking return glide back to your cursor.
+- **Pop-Out iOS-Style Notch Chat & Smart Quick Chips**: Drops smoothly from the top notch with a slow-flowing 4-color perimeter glow and 3 app-aware 1-tap quick chips (tailored to Browsers, IDEs/Terminals, Comms, or selected regions). Once you start a conversation, it pops out into an elevated iOS Messages-style chat popover (bubbles on top, typing indicator, bottom composer, and persistent clickable tour/walkthrough slides you can replay anytime).
 - **Live Voice Dictation (`⌥D`)**: Dictate questions or commands directly into the prompt bar using macOS Speech Recognition, with automatic submit after a brief silence.
 - **Drag-to-Select Screen Region (`⌥S`)**: Lasso any chart, button, paragraph, or UI element to ask Kite specifically about that region.
 - **Single-Focus Ask & Highlight + Interactive Visual Walkthroughs**: Understands what is directly under your pointer (using system-wide cursor hit-testing) and highlights a single focused area without clutter. Ask *"walk me through…"* or *"show me step by step…"* to step through complex apps one highlighted control and directional arrow at a time (`Prev` / `Next` / `Done`).
@@ -48,10 +48,11 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
   - **Apple Notes**: Create formatted notes (`create_note`).
   - **Apple Reminders**: Add reminders with optional due dates and notes (`create_reminder`).
   - **Apple Calendar**: Schedule calendar events (`create_calendar_event`).
-  - **Apple Mail**: Compose email drafts (`draft_email`) — opens the draft for your review and **never auto-sends**.
-  - **Finder**: Reveal files and folders (`reveal_in_finder`).
-  - **Apple Shortcuts**: Trigger any installed Shortcut (`run_shortcut`).
-  - **App & Web Launcher**: Open macOS apps (`open_app`) or URLs/searches (`open_url`) directly.
+  - **Apple Mail & Messages Drafts**: Compose email drafts (`draft_email`) and Apple Messages drafts (`draft_message`) — opens compose windows for your review and **never auto-sends**.
+  - **Spotify & Apple Music (`control_media`)**: Play, pause, skip, or check what's playing.
+  - **Browser Tab Control (`browser_tabs`)**: Inspect open tabs (with sanitized URLs), open new tabs, or close tabs in Safari, Chrome, Arc, Brave, and Edge.
+  - **Finder & Apple Shortcuts**: Reveal files/folders (`reveal_in_finder`), run Shortcuts (`run_shortcut`), launch apps (`open_app`), and open URLs (`open_url`).
+- **Post-Action Visual Verification**: Computes a fast 64-bit perceptual fingerprint after GUI clicks/shortcuts to detect unchanged screens and self-correct multi-step runs automatically.
 - **Multi-Step Autopilot Controls (Pause / Resume / Step-Through)**: During multi-step autonomous runs, an inline control bar beneath the notch capsule displays live step progress (`Step X/N`) with **Pause**, **Resume**, **Step** (run exactly 1 action and re-pause), and **Stop** (`⌥Esc`).
 - **Two-Way Gemini Live Voice + Screen**: Real-time WebSocket (`BidiGenerateContent`) voice sessions with 16kHz mic capture, 24kHz audio playback, barge-in interruption, and automatic Live-capable model discovery.
 - **Persistent Local Memory & Custom Saved Workflows**:
@@ -63,10 +64,9 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
 - **Interactive Safety Gate**: Requires your explicit approval before executing sensitive or destructive actions (such as `Pay`, `Purchase`, `Delete`, `Send`, or typing into password fields).
 - **Human Takeover & Instant Kill Switch**: Moving your mouse during automation pauses execution immediately, and pressing **`⌥Esc`** aborts any active run on the spot.
 - **Direct-to-Google Architecture**: No intermediary backend servers, no analytics, and no telemetry. Kite talks directly from your Mac to Google's Gemini APIs using your own credentials.
-- **First-Run Guided Onboarding, In-App Update Checks & Customization**:
-  - Clean 3-step Welcome Guide walks new users through shortcuts, Google Gemini setup, and macOS permissions.
-  - Built-in GitHub Releases update checker (`Check for Updates…` in the menu bar or Settings) with direct `.dmg` download links.
-  - Customize cursor Kite Star size (`18pt–34pt`), bubble color drift speed, and notch/bubble auto-hide timers in Settings.
+- **Native 4-Tab macOS Settings, Launch at Login & Per-Workflow Hotkeys**:
+  - Clean macOS Sequoia `.formStyle(.grouped)` rounded bubble Settings organized across **General**, **Gemini**, **Memory**, and **Privacy** tabs.
+  - Native **Launch Kite at Login** (`SMAppService`), **3-step Welcome Guide**, **GitHub Releases Update Checker**, **Star Size & Bubble Speed sliders**, and global **`⌥1`–`⌥9`** hotkeys for any saved workflow.
 
 ---
 
@@ -77,6 +77,7 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
 | **`⌥Space`** | Show / hide the Top-Notch prompt capsule |
 | **`⌥D`** | Start / stop live voice dictation directly into the prompt bar |
 | **`⌥S`** | Drag-select a screen area to ask Kite about |
+| **`⌥1` – `⌥9`** | Run any custom saved workflow bound to that shortcut in Settings → Memory |
 | **`Esc`** | Dismiss active bubble/highlight (press again to hide the notch bar; cursor Kite Star stays visible) |
 | **`⌥Esc`** | Emergency kill switch — immediately stops active automation or voice sessions |
 | **Wiggle cursor** | Rapidly shake your cursor back and forth to summon the Top-Notch prompt bar |
@@ -152,12 +153,11 @@ Kite is being built iteratively toward a full-featured visual cursor companion a
 - [x] **Milestone 3: Native macOS App & System Integrations** — Apple Notes, Reminders, Calendar, Mail drafts, Finder reveal, Apple Shortcuts, and clipboard-preserving in-place text insertion
 - [x] **Milestone 4: Persistent Local Memory & Custom Saved Workflows** — Private local `0600` memory (*"remember this"* / *"forget…"*) + reusable `/trigger` custom workflows with Settings & menu integration
 - [x] **Milestone 5: Deeper Visual Companion & Multi-Step Autonomy** — Interactive step-by-step visual walkthrough callouts & directional arrows (`show_walkthrough`), inline Pause / Resume / Step-Through controls for multi-step runs, active browser tab URL awareness (with token sanitization), and smart multi-display notch/monitor adaptation
-- [x] **Milestone 6: Public Release Polish & Distribution** — 3-step first-run guided onboarding flow, in-app GitHub Releases update checker, customizable star size & bubble color drift speed, and automated macOS 15 GitHub Actions CI
+- [x] **Milestone 6: Public Release Polish & Distribution** — Native 4-tab macOS Sequoia Settings, 3-step first-run onboarding wizard, Launch at Login (`SMAppService`), per-workflow `⌥1`–`⌥9` hotkeys, app-aware quick chips, pop-out iOS-style Notch Chat with clickable slides, post-action visual verification, Spotify/Music/Messages/Browser-tab tools, GitHub update checker, and green macOS 15 GitHub Actions CI
 
 ### Up Next
 - [ ] **Future: Automated Notarization & Beta Stabilization**
   - Apple-notarized Universal `.dmg` releases in CI (zero Gatekeeper warnings on first open)
-  - Broader third-party app integrations & custom global hotkeys per saved workflow
   - Automated UI reliability suite & beta polish toward `v1.0`
 
 ---
@@ -224,7 +224,7 @@ To create clean release archives (Universal `arm64` + `x86_64` `.dmg`, `.zip`, a
 ./scripts/package-release.sh
 
 # Optionally specify a version tag or signing identity
-RELEASE_TAG="v0.3.0-alpha" CODESIGN_IDENTITY="Developer ID Application: ..." ./scripts/package-release.sh
+RELEASE_TAG="v0.4.0-alpha" CODESIGN_IDENTITY="Developer ID Application: ..." ./scripts/package-release.sh
 
 # Optionally notarize & staple with an Apple notarytool keychain profile
 NOTARY_PROFILE="kite-notary" ./scripts/package-release.sh

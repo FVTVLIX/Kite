@@ -45,6 +45,9 @@ public struct SettingsView: View {
     @State private var newWorkflowTrigger: String = ""
     @State private var newWorkflowInstructions: String = ""
     @State private var newWorkflowMode: KiteMode = .auto
+    @State private var newWorkflowHotkey: Int = 0
+    @State private var launchAtLoginEnabled: Bool = LaunchAtLoginService.isEnabled
+    @State private var launchAtLoginError: String?
 
     private let permissionPollTimer = Timer.publish(every: 2.0, on: .main, in: .common).autoconnect()
 
@@ -92,6 +95,7 @@ public struct SettingsView: View {
         .onAppear {
             isVisible = true
             apiKeyDraft = coordinator.authManager.loadAPIKey() ?? ""
+            launchAtLoginEnabled = LaunchAtLoginService.isEnabled
             coordinator.refreshPermissions()
             if !coordinator.authManager.hasValidConfiguration(for: coordinator.settings) {
                 selectedTab = .gemini
@@ -222,6 +226,24 @@ public struct SettingsView: View {
             }
 
             Section("Cursor Companion") {
+                Toggle("Launch Kite at Login", isOn: Binding(
+                    get: { launchAtLoginEnabled },
+                    set: { newValue in
+                        switch LaunchAtLoginService.setEnabled(newValue) {
+                        case .success(let actual):
+                            launchAtLoginEnabled = actual
+                            launchAtLoginError = nil
+                        case .failure(let err):
+                            launchAtLoginEnabled = LaunchAtLoginService.isEnabled
+                            launchAtLoginError = err.localizedDescription
+                        }
+                    }
+                ))
+                if let launchAtLoginError {
+                    Text(launchAtLoginError)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
                 Toggle("Star follows cursor", isOn: $coordinator.settings.followCursorWhenActive)
                 Toggle("Show streaming cursor bubble", isOn: $coordinator.settings.showCursorSpeechBubble)
                 Toggle("Wiggle cursor to summon notch bar", isOn: $coordinator.settings.enableCursorShakeSummon)
@@ -508,6 +530,15 @@ public struct SettingsView: View {
                             }
                             .labelsHidden()
                             .frame(width: 88)
+
+                            Picker("", selection: $newWorkflowHotkey) {
+                                Text("No Key").tag(0)
+                                ForEach(1...9, id: \.self) { digit in
+                                    Text("⌥\(digit)").tag(digit)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 72)
                         }
                         HStack(spacing: 6) {
                             TextField("Instructions (use {input} for extra text)", text: $newWorkflowInstructions)
@@ -546,6 +577,23 @@ public struct SettingsView: View {
                                 .lineLimit(1)
                         }
                         Spacer()
+                        Menu {
+                            Button("No Hotkey") {
+                                coordinator.memoryStore.setWorkflowHotkey(id: wf.id, digit: nil)
+                            }
+                            Divider()
+                            ForEach(1...9, id: \.self) { digit in
+                                Button("⌥\(digit)") {
+                                    coordinator.memoryStore.setWorkflowHotkey(id: wf.id, digit: digit)
+                                }
+                            }
+                        } label: {
+                            Text(wf.hotkeyDigit.map { "⌥\($0)" } ?? "Key")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        }
+                        .controlSize(.small)
+                        .frame(width: 54)
+
                         Button("Run") {
                             coordinator.runWorkflow(wf)
                         }
@@ -866,11 +914,13 @@ public struct SettingsView: View {
             name: name,
             trigger: trigger,
             instructions: instructions,
-            preferredMode: newWorkflowMode
+            preferredMode: newWorkflowMode,
+            hotkeyDigit: newWorkflowHotkey == 0 ? nil : newWorkflowHotkey
         )
         newWorkflowName = ""
         newWorkflowTrigger = ""
         newWorkflowInstructions = ""
+        newWorkflowHotkey = 0
         showNewWorkflowForm = false
     }
 }

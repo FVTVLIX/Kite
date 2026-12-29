@@ -33,6 +33,7 @@ public struct KiteWorkflow: Codable, Identifiable, Equatable, Sendable {
     public var trigger: String
     public var instructions: String
     public var preferredMode: KiteMode
+    public var hotkeyDigit: Int? // Optional 1...9 -> binds ⌥1...⌥9 globally!
     public var createdAt: Date
 
     public init(
@@ -41,6 +42,7 @@ public struct KiteWorkflow: Codable, Identifiable, Equatable, Sendable {
         trigger: String,
         instructions: String,
         preferredMode: KiteMode = .auto,
+        hotkeyDigit: Int? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -48,7 +50,20 @@ public struct KiteWorkflow: Codable, Identifiable, Equatable, Sendable {
         self.trigger = Self.normalizeTrigger(trigger)
         self.instructions = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         self.preferredMode = preferredMode
+        self.hotkeyDigit = hotkeyDigit.flatMap { (1...9).contains($0) ? $0 : nil }
         self.createdAt = createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        trigger = Self.normalizeTrigger(try c.decode(String.self, forKey: .trigger))
+        instructions = try c.decode(String.self, forKey: .instructions)
+        preferredMode = (try? c.decodeIfPresent(KiteMode.self, forKey: .preferredMode)) ?? .auto
+        let rawDigit = try c.decodeIfPresent(Int.self, forKey: .hotkeyDigit)
+        hotkeyDigit = rawDigit.flatMap { (1...9).contains($0) ? $0 : nil }
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
     }
 
     public static func normalizeTrigger(_ raw: String) -> String {
@@ -178,17 +193,29 @@ public final class MemoryAndWorkflowStore: ObservableObject {
         name: String,
         trigger: String,
         instructions: String,
-        preferredMode: KiteMode = .auto
+        preferredMode: KiteMode = .auto,
+        hotkeyDigit: Int? = nil
     ) -> KiteWorkflow? {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanTrigger = KiteWorkflow.normalizeTrigger(trigger.isEmpty ? cleanName : trigger)
         let cleanInstructions = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty, !cleanTrigger.isEmpty, !cleanInstructions.isEmpty else { return nil }
 
+        let validDigit = hotkeyDigit.flatMap { (1...9).contains($0) ? $0 : nil }
+        if let validDigit {
+            // Keep each ⌥1..⌥9 shortcut uniquely bound to one workflow
+            for i in workflows.indices where workflows[i].hotkeyDigit == validDigit {
+                workflows[i].hotkeyDigit = nil
+            }
+        }
+
         if let idx = workflows.firstIndex(where: { $0.trigger == cleanTrigger }) {
             workflows[idx].name = cleanName
             workflows[idx].instructions = cleanInstructions
             workflows[idx].preferredMode = preferredMode
+            if hotkeyDigit != nil {
+                workflows[idx].hotkeyDigit = validDigit
+            }
             save()
             return workflows[idx]
         }
@@ -197,11 +224,29 @@ public final class MemoryAndWorkflowStore: ObservableObject {
             name: cleanName,
             trigger: cleanTrigger,
             instructions: cleanInstructions,
-            preferredMode: preferredMode
+            preferredMode: preferredMode,
+            hotkeyDigit: validDigit
         )
         workflows.insert(wf, at: 0)
         save()
         return wf
+    }
+
+    public func setWorkflowHotkey(id: UUID, digit: Int?) {
+        let validDigit = digit.flatMap { (1...9).contains($0) ? $0 : nil }
+        if let validDigit {
+            for i in workflows.indices where workflows[i].hotkeyDigit == validDigit && workflows[i].id != id {
+                workflows[i].hotkeyDigit = nil
+            }
+        }
+        if let idx = workflows.firstIndex(where: { $0.id == id }) {
+            workflows[idx].hotkeyDigit = validDigit
+            save()
+        }
+    }
+
+    public func workflow(forHotkeyDigit digit: Int) -> KiteWorkflow? {
+        workflows.first(where: { $0.hotkeyDigit == digit })
     }
 
     public func deleteWorkflow(id: UUID) {

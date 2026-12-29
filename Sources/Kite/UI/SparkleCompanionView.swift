@@ -592,45 +592,55 @@ private struct AnnotationOverlayItem: View {
                 let rect = CoordinateMapper.toOverlayRect(normRect, canvasSize: canvasSize)
                 let boxW = max(rect.width, 28)
                 let boxH = max(rect.height, 28)
-                ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: annotation.kind == .circle ? boxH / 2 : 11, style: .continuous)
-                        .stroke(
-                            GoogleGeminiPalette.strokeGradient,
-                            lineWidth: 2.5
-                        )
-                        .background(
-                            RoundedRectangle(cornerRadius: annotation.kind == .circle ? boxH / 2 : 11, style: .continuous)
-                                .fill(GoogleGeminiPalette.blue.opacity(0.08))
-                        )
-                        .shadow(color: GoogleGeminiPalette.blue.opacity(0.42), radius: 8)
-                        .frame(width: boxW, height: boxH)
-                        .position(x: rect.midX, y: rect.midY)
+                let cornerR: CGFloat = annotation.kind == .circle ? boxH / 2 : 11
+                TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
+                    let pulse = 0.5 + 0.5 * sin(timeline.date.timeIntervalSinceReferenceDate * 2.6)
+                    ZStack(alignment: .topLeading) {
+                        // Soft outer contrast halo so highlights read crisply on both bright & dark windows
+                        RoundedRectangle(cornerRadius: cornerR + 1, style: .continuous)
+                            .stroke(Color.black.opacity(0.28), lineWidth: 4.5)
+                            .frame(width: boxW, height: boxH)
+                            .position(x: rect.midX, y: rect.midY)
 
-                    if let label = annotation.label, !label.isEmpty {
-                        HStack(spacing: 5) {
-                            GeminiSparkleShape(innerRatio: 0.43)
-                                .fill(GoogleGeminiPalette.angularGradient(angleDegrees: -35))
-                                .frame(width: 10, height: 10)
-                            Text(label)
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
+                        RoundedRectangle(cornerRadius: cornerR, style: .continuous)
+                            .stroke(
+                                GoogleGeminiPalette.strokeGradient,
+                                lineWidth: 2.5
+                            )
+                            .background(
+                                RoundedRectangle(cornerRadius: cornerR, style: .continuous)
+                                    .fill(GoogleGeminiPalette.blue.opacity(0.06 + 0.04 * pulse))
+                            )
+                            .shadow(color: GoogleGeminiPalette.blue.opacity(0.35 + 0.20 * pulse), radius: 9 + 3 * pulse)
+                            .frame(width: boxW, height: boxH)
+                            .position(x: rect.midX, y: rect.midY)
+
+                        if let label = annotation.label, !label.isEmpty {
+                            HStack(spacing: 5) {
+                                GeminiSparkleShape(innerRatio: 0.43)
+                                    .fill(GoogleGeminiPalette.angularGradient(angleDegrees: -35))
+                                    .frame(width: 10, height: 10)
+                                Text(label)
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule()
+                                    .fill(Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.94))
+                                    .overlay(Capsule().stroke(GoogleGeminiPalette.blue.opacity(0.75), lineWidth: 0.9))
+                                    .shadow(color: .black.opacity(0.35), radius: 6)
+                            )
+                            .position(
+                                x: min(max(rect.midX, 90), canvasSize.width - 90),
+                                y: rect.minY > 36 ? (rect.minY - 16) : min(canvasSize.height - 24, rect.maxY + 16)
+                            )
                         }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.94))
-                                .overlay(Capsule().stroke(GoogleGeminiPalette.blue.opacity(0.75), lineWidth: 0.9))
-                                .shadow(color: .black.opacity(0.35), radius: 6)
-                        )
-                        .position(
-                            x: min(max(rect.midX, 90), canvasSize.width - 90),
-                            y: rect.minY > 36 ? (rect.minY - 16) : min(canvasSize.height - 24, rect.maxY + 16)
-                        )
                     }
+                    .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
                 }
-                .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
             }
 
         case .arrow:

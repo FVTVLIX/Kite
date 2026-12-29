@@ -66,6 +66,12 @@ public struct KiteHUDView: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
+                // Smart Context-Aware 1-Tap Quick Chips (only when compact & idle, never clutters!)
+                if shouldShowSmartChips {
+                    smartQuickChipsBar
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
                 if !coordinator.chatMessages.isEmpty && !coordinator.isChatExpanded {
                     Button {
                         coordinator.noteHUDInteraction()
@@ -117,6 +123,64 @@ public struct KiteHUDView: View {
         .onAppear {
             isPromptFocused = true
             coordinator.noteHUDInteraction()
+        }
+        .onChange(of: showPopOutChat) { _, popped in
+            if popped {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    isPromptFocused = true
+                }
+            }
+        }
+        .onChange(of: isBusy) { wasBusy, nowBusy in
+            if wasBusy && !nowBusy && showPopOutChat {
+                isPromptFocused = true
+            }
+        }
+    }
+
+    private var shouldShowSmartChips: Bool {
+        !showPopOutChat
+            && !hasPromptText
+            && !isBusy
+            && !coordinator.isDictating
+            && !coordinator.isLiveSessionActive
+            && !coordinator.isAutomationRunning
+            && !coordinator.isGuidedTourActive
+            && coordinator.activeWalkthroughSteps.isEmpty
+            && coordinator.pendingConfirmation == nil
+            && coordinator.chatMessages.isEmpty
+            && !showActivityDrawer
+    }
+
+    private var smartQuickChipsBar: some View {
+        let chips = SmartContextSuggestions.chips(
+            forAppName: coordinator.activeTargetAppName,
+            hasSelectedRegion: coordinator.selectedRegion != nil
+        )
+        return HStack(spacing: 6) {
+            ForEach(chips) { chip in
+                Button {
+                    coordinator.runContextChip(chip)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: chip.systemImage)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(GoogleGeminiPalette.blue)
+                        Text(chip.title)
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.88))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.92))
+                            .overlay(Capsule().stroke(Color.white.opacity(0.13), lineWidth: 0.8))
+                            .shadow(color: .black.opacity(0.26), radius: 8, y: 3)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 

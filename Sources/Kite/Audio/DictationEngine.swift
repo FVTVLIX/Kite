@@ -150,7 +150,7 @@ public final class DictationEngine {
     private func scheduleAutoFinishAfterSilence() {
         silenceTask?.cancel()
         silenceTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_550_000_000)
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard !Task.isCancelled else { return }
             self?.stop(submitTranscript: true)
         }

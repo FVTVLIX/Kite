@@ -9,12 +9,14 @@ public final class GlobalHotkeyManager {
     private var abortHotKeyRef: EventHotKeyRef?
     private var regionHotKeyRef: EventHotKeyRef?
     private var dictateHotKeyRef: EventHotKeyRef?
+    private var workflowHotKeyRefs: [Int: EventHotKeyRef] = [:]
     private var eventHandlerRef: EventHandlerRef?
 
     public var onSummonToggle: (() -> Void)?
     public var onEmergencyAbort: (() -> Void)?
     public var onRegionSelect: (() -> Void)?
     public var onDictateToggle: (() -> Void)?
+    public var onWorkflowHotkey: ((Int) -> Void)?
 
     private static var sharedInstance: GlobalHotkeyManager?
 
@@ -54,6 +56,9 @@ public final class GlobalHotkeyManager {
                         GlobalHotkeyManager.sharedInstance?.onRegionSelect?()
                     case 4:
                         GlobalHotkeyManager.sharedInstance?.onDictateToggle?()
+                    case 101...109:
+                        let digit = Int(hotKeyID.id - 100)
+                        GlobalHotkeyManager.sharedInstance?.onWorkflowHotkey?(digit)
                     default:
                         break
                     }
@@ -111,16 +116,48 @@ public final class GlobalHotkeyManager {
         )
     }
 
+    /// Dynamically binds Option+1 through Option+9 for custom saved workflows.
+    public func registerWorkflowHotkeys(_ digits: [Int]) {
+        for (_, ref) in workflowHotKeyRefs {
+            UnregisterEventHotKey(ref)
+        }
+        workflowHotKeyRefs.removeAll()
+
+        let keyCodes: [Int: Int] = [
+            1: kVK_ANSI_1, 2: kVK_ANSI_2, 3: kVK_ANSI_3,
+            4: kVK_ANSI_4, 5: kVK_ANSI_5, 6: kVK_ANSI_6,
+            7: kVK_ANSI_7, 8: kVK_ANSI_8, 9: kVK_ANSI_9
+        ]
+
+        for digit in Set(digits) {
+            guard let vk = keyCodes[digit] else { continue }
+            var ref: EventHotKeyRef?
+            let hkID = EventHotKeyID(signature: OSType(0x47534B59), id: UInt32(100 + digit))
+            if RegisterEventHotKey(
+                UInt32(vk),
+                UInt32(optionKey),
+                hkID,
+                GetApplicationEventTarget(),
+                0,
+                &ref
+            ) == noErr, let ref {
+                workflowHotKeyRefs[digit] = ref
+            }
+        }
+    }
+
     public func unregister() {
         if let summonHotKeyRef { UnregisterEventHotKey(summonHotKeyRef) }
         if let abortHotKeyRef { UnregisterEventHotKey(abortHotKeyRef) }
         if let regionHotKeyRef { UnregisterEventHotKey(regionHotKeyRef) }
         if let dictateHotKeyRef { UnregisterEventHotKey(dictateHotKeyRef) }
+        for (_, ref) in workflowHotKeyRefs { UnregisterEventHotKey(ref) }
         if let eventHandlerRef { RemoveEventHandler(eventHandlerRef) }
         summonHotKeyRef = nil
         abortHotKeyRef = nil
         regionHotKeyRef = nil
         dictateHotKeyRef = nil
+        workflowHotKeyRefs.removeAll()
         eventHandlerRef = nil
     }
 

@@ -156,6 +156,169 @@ public enum MacOSIntegrationTools {
         return "Opened \(url.lastPathComponent) in Finder."
     }
 
+    // MARK: - Spotify / Apple Music Playback Control
+
+    public static func controlMedia(command: String, app: String? = nil) async throws -> String {
+        let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let targetApp: String = await MainActor.run {
+            if let explicit = app?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                return explicit.lowercased().contains("music") ? "Music" : "Spotify"
+            }
+            let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier?.lowercased() })
+            if running.contains("com.spotify.client") { return "Spotify" }
+            if running.contains("com.apple.music") { return "Music" }
+            return "Spotify"
+        }
+
+        let safeApp = escapeAppleScript(targetApp)
+        let body: String
+        switch cmd {
+        case "play":
+            body = "play"
+        case "pause":
+            body = "pause"
+        case "toggle", "playpause", "play_pause":
+            body = "playpause"
+        case "next", "skip":
+            body = "next track"
+        case "previous", "prev", "back":
+            body = "previous track"
+        case "status", "now_playing", "current":
+            let statusScript = """
+            tell application "\(safeApp)"
+                if player state is playing then
+                    set tName to name of current track
+                    set tArtist to artist of current track
+                    return "Playing: " & tName & " — " & tArtist
+                else
+                    return "\(safeApp) is paused."
+                end if
+            end tell
+            """
+            return try await runAppleScript(statusScript)
+        default:
+            body = "playpause"
+        }
+
+        let script = """
+        tell application "\(safeApp)"
+            \(body)
+        end tell
+        """
+        _ = try await runAppleScript(script)
+        return "\(targetApp): \(cmd)."
+    }
+
+    // MARK: - Apple Messages Draft (Never auto-sends — opens compose window for user review!)
+
+    public static func draftMessage(recipient: String, body: String) async throws -> String {
+        let cleanRecipient = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var comps = URLComponents()
+        comps.scheme = "sms"
+        comps.path = cleanRecipient
+        if !cleanBody.isEmpty {
+            comps.queryItems = [URLQueryItem(name: "body", value: cleanBody)]
+        }
+
+        if let url = comps.url {
+            await MainActor.run {
+                _ = NSWorkspace.shared.open(url)
+            }
+            return cleanRecipient.isEmpty
+                ? "Opened Messages draft for your review."
+                : "Opened Messages draft to \(cleanRecipient) (not sent)."
+        }
+
+        await MainActor.run {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            task.arguments = ["-a", "Messages"]
+            try? task.run()
+        }
+        return "Opened Messages."
+    }
+
+    // MARK: - Browser Tab Inspection & Control (Safari / Chrome / Arc / Brave / Edge)
+
+    public static func browserTabs(action: String, url: String? = nil) async throws -> String {
+        let act = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        if act == "new_tab" || act == "open" {
+            if let raw = url?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                let normalized = raw.contains("://") ? raw : "https://\(raw)"
+                if let parsed = URL(string: normalized) {
+                    await MainActor.run { _ = NSWorkspace.shared.open(parsed) }
+                    return "Opened new browser tab: \(normalized)"
+                }
+            }
+        }
+
+        let detectedBrowser: String = await MainActor.run {
+            let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier?.lowercased() })
+            if running.contains("com.apple.safari") { return "Safari" }
+            if running.contains("com.google.chrome") { return "Google Chrome" }
+            if running.contains("company.thebrowser.browser") { return "Arc" }
+            if running.contains("com.brave.browser") { return "Brave Browser" }
+            if running.contains("com.microsoft.edgemac") { return "Microsoft Edge" }
+            return "Safari"
+        }
+
+        if act == "close_tab" {
+            let script = detectedBrowser == "Safari"
+                ? #"tell application "Safari" to close current tab of front window"#
+                : #"tell application "\#(escapeAppleScript(detectedBrowser))" to close active tab of front window"#
+            _ = try await runAppleScript(script)
+            return "Closed current tab in \(detectedBrowser)."
+        }
+
+        // Default: list open tabs in the front window (sanitized URLs!)
+        let listScript: String
+        if detectedBrowser == "Safari" {
+            listScript = """
+            tell application "Safari"
+                set outLines to {}
+                if (count of windows) > 0 then
+                    repeat with t in (tabs of front window)
+                        set end of outLines to (name of t as text) & " | " & (URL of t as text)
+                    end repeat
+                end if
+                set AppleScript's text item delimiters to linefeed
+                return outLines as text
+            end tell
+            """
+        } else {
+            let safeBrowser = escapeAppleScript(detectedBrowser)
+            listScript = """
+            tell application "\(safeBrowser)"
+                set outLines to {}
+                if (count of windows) > 0 then
+                    repeat with t in (tabs of front window)
+                        set end of outLines to (title of t as text) & " | " & (URL of t as text)
+                    end repeat
+                end if
+                set AppleScript's text item delimiters to linefeed
+                return outLines as text
+            end tell
+            """
+        }
+
+        let rawOutput = try await runAppleScript(listScript)
+        let sanitizedLines = rawOutput
+            .split(separator: "\n")
+            .prefix(15)
+            .map { line -> String in
+                let parts = line.components(separatedBy: " | ")
+                guard parts.count >= 2 else { return String(line) }
+                let cleanURL = BrowserContextService.sanitizeURLString(parts[1]) ?? parts[1]
+                return "\(parts[0]) — \(cleanURL)"
+            }
+        return sanitizedLines.isEmpty
+            ? "No open tabs found in \(detectedBrowser)."
+            : "\(detectedBrowser) tabs:\n" + sanitizedLines.joined(separator: "\n")
+    }
+
     // MARK: - Apple Shortcuts
 
     public static func runShortcut(name: String, input: String? = nil) async throws -> String {

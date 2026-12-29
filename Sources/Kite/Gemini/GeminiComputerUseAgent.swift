@@ -308,7 +308,7 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                - For EVERY stop, prefer `element_id` from `[Interactive UI Elements]` if listed, OR provide a tight, exact `box_2d: [ymin, xmin, ymax, xmax]` (0..1000, `[top, left, bottom, right]` tightly hugging the exact UI region/panel/button on the screenshot!).
                - Kite will smoothly glide its Star over each part of the screen one by one, highlighting just that spot while showing each stop's crisp, informative 1–2 sentence `callout` in the compact cursor bubble, and displaying all stops + your overall `summary` in the Notch Chat so the user can ask follow-up questions or click any slide again.
             2. **DO IT (Action requests)** — If the user asks you to open an app, open a website, create a Note/Reminder/Calendar event, draft an email, reveal a file in Finder, run an Apple Shortcut, write/rewrite/insert text into their active app, copy text, click a button, scroll, or complete a workflow:
-               - Prefer instant native macOS tools whenever applicable: `open_app`, `open_url`, `create_note`, `create_reminder`, `create_calendar_event`, `draft_email`, `reveal_in_finder`, `run_shortcut`, `insert_text`, `copy_to_clipboard`.
+               - Prefer instant native macOS tools whenever applicable: `open_app`, `open_url`, `create_note`, `create_reminder`, `create_calendar_event`, `draft_email`, `draft_message`, `control_media`, `browser_tabs`, `reveal_in_finder`, `run_shortcut`, `insert_text`, `copy_to_clipboard`.
                - If the user asks you to remember/forget a preference or fact ("remember that…", "forget my…"), call `save_memory` or `forget_memory`. If they ask to save a reusable workflow/automation, call `save_workflow`.
                - When clicking a visible button, tab, link, checkbox, or field listed in `[Interactive UI Elements in Active Window]`, prefer `click_element(element_id)` for exact pixel accuracy (or `click_at(x, y)` if not listed).
                - Prefer 1–2 high-confidence actions per turn so you can see the updated screen, then call `finish_task` with a brief summary when done.
@@ -587,6 +587,21 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             guard let name = args["name"]?.stringValue, !name.isEmpty else { return nil }
             let input = args["input"]?.stringValue
             return DesktopAction(kind: .runShortcut(name: name, input: input), intent: args["intent"]?.stringValue ?? "Running shortcut \(name)…")
+
+        case "control_media":
+            guard let command = args["command"]?.stringValue, !command.isEmpty else { return nil }
+            let app = args["app"]?.stringValue
+            return DesktopAction(kind: .controlMedia(command: command, app: app), intent: args["intent"]?.stringValue ?? "Controlling media (\(command))…")
+
+        case "draft_message":
+            let recipient = args["recipient"]?.stringValue ?? ""
+            let body = args["body"]?.stringValue ?? ""
+            return DesktopAction(kind: .draftMessage(recipient: recipient, body: body), intent: args["intent"]?.stringValue ?? "Drafting message…")
+
+        case "browser_tabs":
+            let action = args["action"]?.stringValue ?? "list"
+            let url = args["url"]?.stringValue
+            return DesktopAction(kind: .browserTabs(action: action, url: url), intent: args["intent"]?.stringValue ?? "Managing browser tabs…")
 
         case "save_memory":
             guard let content = args["content"]?.stringValue, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
@@ -917,6 +932,45 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
                         "intent": ["type": "STRING"]
                     ],
                     "required": ["name", "intent"]
+                ]
+            ],
+            [
+                "name": "control_media",
+                "description": "Control Spotify or Apple Music playback ('play', 'pause', 'toggle', 'next', 'previous', 'status').",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "command": ["type": "STRING", "description": "play, pause, toggle, next, previous, or status"],
+                        "app": ["type": "STRING", "description": "Optional: 'Spotify' or 'Music'"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["command", "intent"]
+                ]
+            ],
+            [
+                "name": "draft_message",
+                "description": "Open an Apple Messages compose draft for a recipient (never sends automatically).",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "recipient": ["type": "STRING", "description": "Phone number, email, or contact identifier"],
+                        "body": ["type": "STRING", "description": "Message draft text"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["body", "intent"]
+                ]
+            ],
+            [
+                "name": "browser_tabs",
+                "description": "Inspect or manage browser tabs in Safari, Chrome, Arc, Brave, or Edge ('list', 'new_tab', 'close_tab').",
+                "parameters": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "action": ["type": "STRING", "description": "list, new_tab, or close_tab"],
+                        "url": ["type": "STRING", "description": "Optional URL when action is 'new_tab'"],
+                        "intent": ["type": "STRING"]
+                    ],
+                    "required": ["action", "intent"]
                 ]
             ]
         ]

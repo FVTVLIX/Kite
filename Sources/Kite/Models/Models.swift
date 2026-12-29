@@ -355,6 +355,9 @@ public enum DesktopActionKind: Equatable, Sendable {
     case draftEmail(to: String, subject: String, body: String)
     case revealInFinder(path: String)
     case runShortcut(name: String, input: String?)
+    case controlMedia(command: String, app: String?)
+    case draftMessage(recipient: String, body: String)
+    case browserTabs(action: String, url: String?)
     case saveMemory(content: String, category: String)
     case forgetMemory(query: String)
     case saveWorkflow(name: String, trigger: String, instructions: String, mode: KiteMode)
@@ -394,6 +397,7 @@ public struct DesktopAction: Identifiable, Equatable, Sendable {
             return stops.first?.point
         case .typeText, .pressKey, .openApp, .openURL, .insertText, .copyToClipboard,
              .createNote, .createReminder, .createCalendarEvent, .draftEmail, .revealInFinder, .runShortcut,
+             .controlMedia, .draftMessage, .browserTabs,
              .saveMemory, .forgetMemory, .saveWorkflow,
              .wait, .clearAnnotations, .finish:
             return nil
@@ -432,6 +436,7 @@ public struct ScreenContextSnapshot: Sendable {
     public let uiElements: [AccessibleUIElement]
     public let elementUnderCursor: AccessibleUIElement?
     public let redactedWindowCount: Int
+    public let perceptualHash: UInt64
     public let capturedAt: Date
 
     public init(
@@ -449,6 +454,7 @@ public struct ScreenContextSnapshot: Sendable {
         uiElements: [AccessibleUIElement] = [],
         elementUnderCursor: AccessibleUIElement? = nil,
         redactedWindowCount: Int,
+        perceptualHash: UInt64 = 0,
         capturedAt: Date = Date()
     ) {
         self.jpegData = jpegData
@@ -465,6 +471,7 @@ public struct ScreenContextSnapshot: Sendable {
         self.uiElements = uiElements
         self.elementUnderCursor = elementUnderCursor
         self.redactedWindowCount = redactedWindowCount
+        self.perceptualHash = perceptualHash
         self.capturedAt = capturedAt
     }
 

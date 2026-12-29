@@ -160,6 +160,8 @@ public final class ScreenContextService: @unchecked Sendable {
         )
         captureLogger.info("Accessibility tree captured \(axTree.elements.count) interactive elements")
 
+        let pHash = Self.perceptualHash(of: finalImage)
+
         return ScreenContextSnapshot(
             jpegData: jpegData,
             displayBounds: displayBounds,
@@ -174,7 +176,8 @@ public final class ScreenContextService: @unchecked Sendable {
             croppedRegionRect: highlightRegion,
             uiElements: axTree.elements,
             elementUnderCursor: axTree.elementUnderCursor,
-            redactedWindowCount: sensitiveWindows.count
+            redactedWindowCount: sensitiveWindows.count,
+            perceptualHash: pHash
         )
     }
 
@@ -349,6 +352,41 @@ public final class ScreenContextService: @unchecked Sendable {
             focusedSummary: focusedSummary,
             selectedText: selectedText
         )
+    }
+
+    // MARK: - Perceptual Screen Fingerprint (Post-Action Verification)
+
+    /// Computes a fast 64-bit 8×8 grayscale average hash (`aHash`) of a screenshot in <0.2ms
+    /// so autonomous multi-step runs can detect when a click or shortcut had no visible effect and adapt.
+    public static func perceptualHash(of image: CGImage) -> UInt64 {
+        let size = 8
+        var pixels = [UInt8](repeating: 0, count: size * size)
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.linearGray),
+              let ctx = CGContext(
+                data: &pixels,
+                width: size,
+                height: size,
+                bitsPerComponent: 8,
+                bytesPerRow: size,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+              ) else {
+            return 0
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+
+        let total = pixels.reduce(0) { $0 + Int($1) }
+        let avg = total / pixels.count
+        var hash: UInt64 = 0
+        for (i, px) in pixels.enumerated() where Int(px) >= avg {
+            hash |= (UInt64(1) << UInt64(i))
+        }
+        return hash
+    }
+
+    public static func hammingDistance(_ lhs: UInt64, _ rhs: UInt64) -> Int {
+        (lhs ^ rhs).nonzeroBitCount
     }
 
     // MARK: - JPEG Encoder
