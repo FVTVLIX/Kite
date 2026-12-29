@@ -1,10 +1,9 @@
 import SwiftUI
 import AppKit
 
-/// Dynamic Island / HeyClicky-style Top-Notch Companion HUD:
-/// - `.peeking`: Sleek matte-dark lip peeking smoothly out of the top notch on hover (click or linger to expand).
-/// - `.expanded`: Clean notch-merged prompt capsule (with app-aware quick chips) that blooms seamlessly
-///   into an adaptive-height iOS Messages-style chat window (bubbles on top, composer bar pinned at the bottom).
+/// Dynamic Island / HeyClicky-style Top-Notch iOS Messages Conversation Window:
+/// One single unified view — hovering the top notch smoothly slides this exact chat window
+/// straight down from the notch (no separate peek bar, no old capsule, no view-flipping).
 public struct KiteHUDView: View {
     @ObservedObject public var coordinator: KiteCoordinator
     @ObservedObject public var notchMetrics: NotchWindowMetrics
@@ -24,48 +23,41 @@ public struct KiteHUDView: View {
         self.onOpenSettings = onOpenSettings
     }
 
-    /// Adaptive conversation height: compact (~246pt) when empty, smoothly expanding up to 468pt for longer chats.
-    private var adaptiveChatHeight: CGFloat {
-        if coordinator.chatMessages.isEmpty {
+    /// Adaptive conversation height: compact (~256pt) when empty, smoothly expanding up to 468pt for longer chats.
+    public static func adaptiveChatHeight(
+        messages: [KiteChatMessage],
+        hasInlineControlCards: Bool
+    ) -> CGFloat {
+        if messages.isEmpty {
             let extraControls: CGFloat = hasInlineControlCards ? 54 : 0
-            return min(340, 246 + extraControls)
+            return min(340, 256 + extraControls)
         }
-        let msgCount = coordinator.chatMessages.count
-        let slideCount = coordinator.chatMessages.reduce(0) { $0 + $1.tourStops.count + $1.walkthroughSteps.count }
-        let textChars = coordinator.chatMessages.reduce(0) { $0 + $1.text.count }
+        let msgCount = messages.count
+        let slideCount = messages.reduce(0) { $0 + $1.tourStops.count + $1.walkthroughSteps.count }
+        let textChars = messages.reduce(0) { $0 + $1.text.count }
         let estimated = CGFloat(195 + msgCount * 44 + slideCount * 48 + min(120, textChars / 9))
         let extraControls: CGFloat = hasInlineControlCards ? 52 : 0
         return min(468, max(284, estimated + extraControls))
     }
 
+    private var adaptiveChatHeight: CGFloat {
+        Self.adaptiveChatHeight(
+            messages: coordinator.chatMessages,
+            hasInlineControlCards: hasInlineControlCards
+        )
+    }
+
     public var body: some View {
-        Group {
-            if coordinator.notchPresentation == .peeking {
-                notchPeekLip
-                    .onHover { hovering in
-                        isHoveringHUD = hovering
-                        coordinator.setHUDHovered(hovering)
-                    }
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            } else {
-                // Always open directly into the unified notch-merged iOS Conversation Window (no old floating pill!)
-                VStack(spacing: 0) {
-                    popOutChatWindow(topNotchInset: notchMetrics.hasPhysicalNotch ? notchMetrics.notchHeight : 0)
-                        .onHover { hovering in
-                            isHoveringHUD = hovering
-                            coordinator.setHUDHovered(hovering)
-                        }
-                    Spacer(minLength: 0)
+        // Single unified notch-merged iOS Conversation Window — never swaps or flips between two designs.
+        VStack(spacing: 0) {
+            popOutChatWindow(topNotchInset: notchMetrics.hasPhysicalNotch ? notchMetrics.notchHeight : 0)
+                .onHover { hovering in
+                    isHoveringHUD = hovering
+                    coordinator.setHUDHovered(hovering)
                 }
-                .frame(width: 496, alignment: .top)
-                .transition(.asymmetric(
-                    insertion: .scale(scale: 0.94, anchor: .top).combined(with: .opacity),
-                    removal: .scale(scale: 0.96, anchor: .top).combined(with: .opacity)
-                ))
-            }
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: coordinator.notchPresentation)
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: adaptiveChatHeight)
         .animation(.easeOut(duration: 0.16), value: hasPromptText)
         .animation(.easeOut(duration: 0.18), value: coordinator.chatMessages.count)
@@ -81,9 +73,11 @@ public struct KiteHUDView: View {
         }
         .onChange(of: coordinator.notchPresentation) { _, newValue in
             if newValue == .expanded {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     isPromptFocused = true
                 }
+            } else if newValue == .hidden {
+                isPromptFocused = false
             }
         }
         .onChange(of: isBusy) { wasBusy, nowBusy in
@@ -93,153 +87,37 @@ public struct KiteHUDView: View {
         }
     }
 
-    // MARK: - 1. Dynamic Island / HeyClicky Notch Peek Lip
-
-    private var notchPeekLip: some View {
-        let topPad = notchMetrics.hasPhysicalNotch ? notchMetrics.notchHeight : 0
-        let lipShape = UnevenRoundedRectangle(
-            cornerRadii: .init(
-                topLeading: notchMetrics.hasPhysicalNotch ? 0 : 16,
-                bottomLeading: 20,
-                bottomTrailing: 20,
-                topTrailing: notchMetrics.hasPhysicalNotch ? 0 : 16
-            ),
-            style: .continuous
-        )
-
-        return VStack(spacing: 0) {
-            if topPad > 0 {
-                Color.clear.frame(height: topPad)
-            }
-            HStack(spacing: 9) {
-                AnimatedGeminiSparkle(
-                    state: coordinator.state,
-                    audioLevel: max(coordinator.inputAudioLevel, coordinator.outputAudioLevel),
-                    size: 17
-                )
-                .frame(width: 20, height: 20)
-
-                Text(peekLabel)
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                Button {
-                    coordinator.summon()
-                    coordinator.toggleDictation()
-                } label: {
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .frame(width: 22, height: 22)
-                        .background(Circle().fill(Color.white.opacity(0.10)))
-                }
-                .buttonStyle(.plain)
-                .help("Dictate (⌥D)")
-
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.45))
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-        }
-        .frame(width: 248)
-        .background(
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                let angle = (timeline.date.timeIntervalSinceReferenceDate * 20.0).truncatingRemainder(dividingBy: 360)
-                let flow = GoogleGeminiPalette.angularGradient(angleDegrees: angle)
-                ZStack {
-                    lipShape.fill(Color(red: 0.06, green: 0.065, blue: 0.085).opacity(0.98))
-                    lipShape.stroke(flow, lineWidth: 1.1).opacity(0.55)
-                }
-            }
-        )
-        .clipShape(lipShape)
-        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
-        .shadow(color: GoogleGeminiPalette.blue.opacity(0.18), radius: 10, y: 3)
-        .contentShape(lipShape)
-        .onTapGesture {
-            coordinator.summon()
-        }
-    }
-
-    private var peekLabel: String {
-        if !coordinator.chatMessages.isEmpty {
-            return "Kite Chat (\(coordinator.chatMessages.count))"
-        }
-        return "Ask Kite…"
-    }
-
-    // MARK: - 2. Expanded Notch Content (Compact Capsule or Adaptive iOS Chat)
+    // MARK: - Empty Conversation Placeholder (Clean iOS Messages Canvas — No Legacy Chips)
 
     private var emptyChatWelcomeArea: some View {
-        VStack(spacing: 12) {
-            Spacer(minLength: 4)
-            HStack(spacing: 7) {
-                AnimatedGeminiSparkle(state: coordinator.state, audioLevel: 0, size: 18)
-                    .frame(width: 20, height: 20)
-                Text(
-                    coordinator.activeTargetAppName.isEmpty
-                        ? "How can I help on your screen?"
-                        : "Ask about \(coordinator.activeTargetAppName) or tell Kite what to do"
-                )
-                .font(.system(size: 12.5, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.72))
-                .lineLimit(1)
-            }
-
-            smartQuickChipsBar
-            Spacer(minLength: 4)
+        VStack(spacing: 8) {
+            Spacer(minLength: 8)
+            AnimatedGeminiSparkle(state: coordinator.state, audioLevel: 0, size: 22)
+                .frame(width: 24, height: 24)
+            Text(
+                coordinator.activeTargetAppName.isEmpty
+                    ? "Ask Kite anything about your screen"
+                    : "Ask Kite about \(coordinator.activeTargetAppName)"
+            )
+            .font(.system(size: 13, weight: .medium, design: .rounded))
+            .foregroundStyle(.white.opacity(0.62))
+            .lineLimit(1)
+            Spacer(minLength: 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 18)
     }
 
-    private var smartQuickChipsBar: some View {
-        let chips = SmartContextSuggestions.chips(
-            forAppName: coordinator.activeTargetAppName,
-            hasSelectedRegion: coordinator.selectedRegion != nil
-        )
-        return HStack(spacing: 6) {
-            ForEach(chips) { chip in
-                Button {
-                    coordinator.runContextChip(chip)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: chip.systemImage)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(GoogleGeminiPalette.blue)
-                        Text(chip.title)
-                            .font(.system(size: 11, weight: .medium, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.88))
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(
-                        Capsule()
-                            .fill(Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.92))
-                            .overlay(Capsule().stroke(Color.white.opacity(0.13), lineWidth: 0.8))
-                            .shadow(color: .black.opacity(0.26), radius: 8, y: 3)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    // MARK: - 3. Notch-Connected Adaptive iOS Messages Conversation Window
+    // MARK: - Notch-Connected Adaptive iOS Messages Conversation Window
 
     private func popOutChatWindow(topNotchInset: CGFloat) -> some View {
         let isMergedNotch = topNotchInset > 0
         let windowShape = UnevenRoundedRectangle(
             cornerRadii: .init(
-                topLeading: isMergedNotch ? 8 : 22,
+                topLeading: isMergedNotch ? 0 : 22,
                 bottomLeading: 22,
                 bottomTrailing: 22,
-                topTrailing: isMergedNotch ? 8 : 22
+                topTrailing: isMergedNotch ? 0 : 22
             ),
             style: .continuous
         )
@@ -408,10 +286,10 @@ public struct KiteHUDView: View {
                 .background(
                     Capsule(style: .continuous)
                         .fill(Color.white.opacity(0.08))
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .stroke(Color.white.opacity(0.14), lineWidth: 0.8)
-                        )
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
                 )
 
                 sendOrStopButton
@@ -422,7 +300,7 @@ public struct KiteHUDView: View {
         }
         .frame(width: 472, height: adaptiveChatHeight + topNotchInset)
         .background(
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: coordinator.notchPresentation != .expanded)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: coordinator.notchPresentation == .hidden)) { timeline in
                 let angle = (timeline.date.timeIntervalSinceReferenceDate * 15.0).truncatingRemainder(dividingBy: 360)
                 let flow = GoogleGeminiPalette.angularGradient(angleDegrees: angle)
                 ZStack {

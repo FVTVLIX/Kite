@@ -48,8 +48,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             if !coordinator.settings.hasCompletedOnboarding {
                 coordinator.settings.hasCompletedOnboarding = true
             }
-            // Brief celebratory summon on launch so the user sees the Kite Star ready
-            coordinator.summon()
+            // Start cleanly tucked in the top notch (hover the notch or press ⌥Space to open chat)
+            coordinator.state = .summoned
         }
     }
 

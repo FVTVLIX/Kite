@@ -165,7 +165,6 @@ public final class KiteCoordinator: ObservableObject {
     private var bubbleAutoHideTask: Task<Void, Never>?
     private var notchHoverEnterTask: Task<Void, Never>?
     private var notchHoverLeaveTask: Task<Void, Never>?
-    private var notchPeekExpandTask: Task<Void, Never>?
     private var isCursorInNotchZone: Bool = false
     private var isHUDHovered: Bool = false
     private var confirmationContinuation: CheckedContinuation<Bool, Never>?
@@ -239,14 +238,33 @@ public final class KiteCoordinator: ObservableObject {
         }
     }
 
-    /// Gently peeks the sleek Dynamic-Island-style lip out of the top notch on hover (without stealing focus!).
+    /// Gently slides the unified iOS Chat window straight down from the top notch on hover (without stealing focus!).
     public func peekNotch() {
         guard notchPresentation == .hidden, !isSelectingRegion else { return }
         cancelNotchHoverTimers()
         notchPresentation = .peeking
     }
 
-    /// Retracts a peeking notch smoothly back up if the user moved away without expanding it.
+    /// Promotes a hover-peeked chat window into full interactive focus when the user clicks inside it.
+    public func engageNotchChatFromPeek() {
+        guard notchPresentation == .peeking else {
+            if notchPresentation == .expanded {
+                noteHUDInteraction()
+            }
+            return
+        }
+        cancelAutoHideTimers()
+        cancelNotchHoverTimers()
+        isSummoned = true
+        isChatExpanded = true
+        notchPresentation = .expanded
+        if state == .dormant {
+            state = .summoned
+        }
+        scheduleHUDAutoHide()
+    }
+
+    /// Retracts a hover-peeked chat window smoothly back up into the notch when the cursor moves away.
     public func retractNotchFromPeek() {
         guard notchPresentation == .peeking else { return }
         cancelNotchHoverTimers()
@@ -301,8 +319,6 @@ public final class KiteCoordinator: ObservableObject {
         notchHoverEnterTask = nil
         notchHoverLeaveTask?.cancel()
         notchHoverLeaveTask = nil
-        notchPeekExpandTask?.cancel()
-        notchPeekExpandTask = nil
     }
 
     /// Pure geometry test for the top-center notch hot zone (avoids accidental triggers on left/right menu items).
@@ -2020,9 +2036,11 @@ public final class KiteCoordinator: ObservableObject {
                 isCursorInNotchZone = inNotch || overPeekPanel
 
                 if inNotch && notchPresentation == .hidden {
+                    notchHoverLeaveTask?.cancel()
+                    notchHoverLeaveTask = nil
                     if notchHoverEnterTask == nil {
                         notchHoverEnterTask = Task { [weak self] in
-                            try? await Task.sleep(nanoseconds: 110_000_000)
+                            try? await Task.sleep(nanoseconds: 90_000_000)
                             guard !Task.isCancelled, let self else { return }
                             self.notchHoverEnterTask = nil
                             if self.isCursorInNotchZone && self.notchPresentation == .hidden {
@@ -2030,10 +2048,14 @@ public final class KiteCoordinator: ObservableObject {
                             }
                         }
                     }
-                } else if !isCursorInNotchZone {
+                } else if isCursorInNotchZone {
+                    notchHoverLeaveTask?.cancel()
+                    notchHoverLeaveTask = nil
+                } else {
                     notchHoverEnterTask?.cancel()
                     notchHoverEnterTask = nil
-                    if notchPresentation == .peeking && !isHUDHovered {
+                    if notchPresentation == .peeking {
+                        isHUDHovered = false
                         schedulePeekRetract()
                     }
                 }

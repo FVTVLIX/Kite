@@ -989,19 +989,35 @@ final class KiteTests: XCTestCase {
             hasPhysicalNotch: false
         ))
 
-        // Presentation state machine: .hidden -> .peeking -> .expanded -> .hidden
+        // Presentation state machine: .hidden -> .peeking -> .expanded (first click) -> .hidden
         let coord = KiteCoordinator()
         XCTAssertEqual(coord.notchPresentation, .hidden)
         coord.peekNotch()
         XCTAssertEqual(coord.notchPresentation, .peeking)
         XCTAssertFalse(coord.isSummoned)
 
-        coord.summon()
+        coord.engageNotchChatFromPeek()
         XCTAssertEqual(coord.notchPresentation, .expanded)
         XCTAssertTrue(coord.isSummoned)
 
         coord.dismiss()
         XCTAssertEqual(coord.notchPresentation, .hidden)
         XCTAssertFalse(coord.isSummoned)
+
+        // Verify OverlayWindowController keeps one consistent unified window size (no flip/jump between peek & expanded!)
+        let controller = OverlayWindowController(coordinator: coord, onOpenSettings: {})
+        controller.setNotchPresentation(.peeking)
+        let peekFrame = controller.debugHUDPanelFrame
+        let peekContentSize = controller.debugHUDContentViewSize
+        XCTAssertNotNil(peekFrame)
+        XCTAssertEqual(peekFrame?.width ?? 0, 504, accuracy: 0.5)
+        XCTAssertEqual(peekContentSize?.width ?? 0, 504, accuracy: 0.5)
+
+        controller.setNotchPresentation(.expanded)
+        let expandedFrame = controller.debugHUDPanelFrame
+        XCTAssertEqual(expandedFrame?.width ?? 0, peekFrame?.width ?? -1, accuracy: 0.5)
+        XCTAssertEqual(expandedFrame?.height ?? 0, peekFrame?.height ?? -1, accuracy: 0.5)
+
+        controller.setNotchPresentation(.hidden)
     }
 }

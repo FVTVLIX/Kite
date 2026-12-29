@@ -1,16 +1,36 @@
 import AppKit
 import SwiftUI
 
-/// Borderless floating panel docked at the MacBook Top Notch that accepts keyboard input
+/// Borderless floating panel docked at the MacBook Top Notch that accepts keyboard input,
+/// promotes passive hover-peek to active focus on the very first mouse click,
 /// and handles `Escape` cleanly to dismiss the bubble or retract back into the notch.
 final class KiteFloatingPanel: NSPanel {
     var onEscapePressed: (() -> Void)?
+    var onFirstMouseClick: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown {
+            onFirstMouseClick?()
+            if !isKeyWindow {
+                NSApp.activate(ignoringOtherApps: true)
+                makeKeyAndOrderFront(nil)
+            }
+        }
+        super.sendEvent(event)
+    }
+
     override func cancelOperation(_ sender: Any?) {
         onEscapePressed?()
+    }
+}
+
+/// Hosting view that accepts first-mouse clicks even while the notch panel is passively peeking.
+private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
     }
 }
 
@@ -50,18 +70,22 @@ public final class OverlayWindowController {
 
         coordinator.hudScreenRectProvider = { [weak self] in
             guard let self, let panel = self.hudPanel, panel.isVisible else { return nil }
-            var frame = panel.frame
-            if self.coordinator.notchPresentation == .peeking {
-                return frame
-            }
-            // Keep lower transparent space below the adaptive chat card click-through
-            let visibleHeight: CGFloat = self.coordinator.chatMessages.isEmpty
-                ? (self.notchMetrics.notchHeight + 275)
-                : (self.notchMetrics.notchHeight + 485)
-            let clampedH = min(frame.size.height, visibleHeight)
-            frame.origin.y = frame.maxY - clampedH
-            frame.size.height = clampedH
-            return frame
+            let hasControls = self.coordinator.pendingConfirmation != nil
+                || self.coordinator.isAutomationRunning
+                || self.coordinator.isGuidedTourActive
+                || !self.coordinator.activeWalkthroughSteps.isEmpty
+            let chatHeight = KiteHUDView.adaptiveChatHeight(
+                messages: self.coordinator.chatMessages,
+                hasInlineControlCards: hasControls
+            )
+            let visibleHeight = min(panel.frame.size.height, self.notchMetrics.notchHeight + chatHeight + 16)
+            let cardWidth = min(panel.frame.size.width, 480)
+            return CGRect(
+                x: panel.frame.midX - cardWidth / 2,
+                y: panel.frame.maxY - visibleHeight,
+                width: cardWidth,
+                height: visibleHeight
+            )
         }
 
         coordinator.onStarScreenPointChanged = { [weak self] center in
@@ -319,8 +343,11 @@ public final class OverlayWindowController {
                 self.coordinator.dismiss()
             }
         }
+        panel.onFirstMouseClick = { [weak self] in
+            self?.coordinator.engageNotchChatFromPeek()
+        }
 
-        let hosting = NSHostingView(
+        let hosting = FirstMouseHostingView(
             rootView: KiteHUDView(
                 coordinator: coordinator,
                 notchMetrics: notchMetrics,
@@ -329,7 +356,7 @@ public final class OverlayWindowController {
         )
         hosting.sizingOptions = []
         hosting.safeAreaRegions = []
-        hosting.translatesAutoresizingMaskIntoConstraints = false
+        hosting.autoresizingMask = [.width, .height]
         panel.contentView = hosting
         self.hudPanel = panel
     }
@@ -351,30 +378,34 @@ public final class OverlayWindowController {
             : .statusBar
 
         let topAnchorY: CGFloat = hasNotch ? full.maxY : (visible.maxY - 6)
-        let targetWidth: CGFloat = (state == .peeking) ? 286 : 504
-        let targetHeight: CGFloat = (state == .peeking) ? (notchH + 56) : (notchH + 516)
+        // Always use one consistent unified chat window size (never jumps or flips between two sizes!)
+        let targetWidth: CGFloat = 504
+        let targetHeight: CGFloat = notchH + 516
         let targetX = round(full.midX - targetWidth / 2)
         let finalFrame = NSRect(x: targetX, y: topAnchorY - targetHeight, width: targetWidth, height: targetHeight)
 
         if previous == .hidden {
-            // Glide smoothly downward out of the notch edge
-            let slideOffset: CGFloat = (state == .peeking) ? 20 : 28
-            let startFrame = NSRect(x: targetX, y: finalFrame.origin.y + slideOffset, width: targetWidth, height: targetHeight)
-            panel.alphaValue = 0
-            panel.setFrame(startFrame, display: true)
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = (state == .peeking) ? 0.24 : 0.28
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                panel.animator().alphaValue = 1
-                panel.animator().setFrame(finalFrame, display: true)
+            // Slide smoothly straight down out of the notch edge
+            let startFrame = NSRect(x: targetX, y: finalFrame.origin.y + 26, width: targetWidth, height: targetHeight)
+            if !panel.isVisible || panel.alphaValue < 0.05 {
+                panel.alphaValue = 0
+                panel.setFrame(startFrame, display: true)
             }
-        } else {
-            // Smoothly morph directly from .peeking -> .expanded (or reposition) without blinking!
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.26
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 panel.animator().alphaValue = 1
                 panel.animator().setFrame(finalFrame, display: true)
+            }
+        } else {
+            // Already visible (.peeking -> .expanded): keep rock-steady in place with zero jump!
+            if panel.frame != finalFrame || panel.alphaValue < 1 {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.16
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    panel.animator().alphaValue = 1
+                    panel.animator().setFrame(finalFrame, display: true)
+                }
             }
         }
     }
@@ -382,9 +413,9 @@ public final class OverlayWindowController {
     private func retractNotchPanel() {
         guard let panel = hudPanel, panel.isVisible else { return }
         var retracted = panel.frame
-        retracted.origin.y += 18
+        retracted.origin.y += 24
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.19
+            ctx.duration = 0.20
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
             panel.animator().setFrame(retracted, display: true)
@@ -397,8 +428,16 @@ public final class OverlayWindowController {
         })
     }
 
-    /// Exposed for unit testing window expansion without clipping.
+    /// Exposed for unit testing window geometry & state transitions.
     public var debugStarWindowFrame: CGRect? {
         starWindow?.frame
+    }
+
+    public var debugHUDPanelFrame: CGRect? {
+        hudPanel?.frame
+    }
+
+    public var debugHUDContentViewSize: CGSize? {
+        hudPanel?.contentView?.frame.size
     }
 }
