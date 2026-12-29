@@ -1010,8 +1010,8 @@ final class KiteTests: XCTestCase {
         let peekFrame = controller.debugHUDPanelFrame
         let peekContentSize = controller.debugHUDContentViewSize
         XCTAssertNotNil(peekFrame)
-        XCTAssertEqual(peekFrame?.width ?? 0, 504, accuracy: 0.5)
-        XCTAssertEqual(peekContentSize?.width ?? 0, 504, accuracy: 0.5)
+        XCTAssertEqual(peekFrame?.width ?? 0, 520, accuracy: 0.5)
+        XCTAssertEqual(peekContentSize?.width ?? 0, 520, accuracy: 0.5)
 
         controller.setNotchPresentation(.expanded)
         let expandedFrame = controller.debugHUDPanelFrame

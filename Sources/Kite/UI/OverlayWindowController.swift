@@ -34,11 +34,13 @@ private final class FirstMouseHostingView<Content: View>: NSHostingView<Content>
     }
 }
 
-/// Shares exact physical MacBook notch vs. flat external monitor metrics with `KiteHUDView`.
+/// Shares exact physical MacBook notch vs. flat external monitor metrics & spring presentation state with `KiteHUDView`.
 @MainActor
 public final class NotchWindowMetrics: ObservableObject {
     @Published public var hasPhysicalNotch: Bool = false
     @Published public var notchHeight: CGFloat = 0
+    /// Drives the bouncy Dynamic Island SwiftUI spring bloom/tuck animation inside `KiteHUDView`.
+    @Published public var isPresented: Bool = false
 
     public init() {}
 }
@@ -61,6 +63,8 @@ public final class OverlayWindowController {
     private var hudPanel: KiteFloatingPanel?
     private let notchMetrics = NotchWindowMetrics()
     private var currentNotchPresentation: NotchPresentation = .hidden
+    private var hideOrderOutTask: Task<Void, Never>?
+    private var presentAnimationTask: Task<Void, Never>?
     private let coordinator: KiteCoordinator
     private let onOpenSettings: () -> Void
 
@@ -323,7 +327,7 @@ public final class OverlayWindowController {
     private func ensureHUDPanel(on screen: NSScreen) {
         guard hudPanel == nil else { return }
         let panel = KiteFloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 540),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -367,6 +371,11 @@ public final class OverlayWindowController {
         fromPrevious previous: NotchPresentation
     ) {
         guard let panel = hudPanel else { return }
+        hideOrderOutTask?.cancel()
+        hideOrderOutTask = nil
+        presentAnimationTask?.cancel()
+        presentAnimationTask = nil
+
         let full = screen.frame
         let visible = screen.visibleFrame
         let hasNotch = notchMetrics.hasPhysicalNotch
@@ -378,54 +387,54 @@ public final class OverlayWindowController {
             : .statusBar
 
         let topAnchorY: CGFloat = hasNotch ? full.maxY : (visible.maxY - 6)
-        // Always use one consistent unified chat window size (never jumps or flips between two sizes!)
-        let targetWidth: CGFloat = 504
-        let targetHeight: CGFloat = notchH + 516
+        // Ample transparent margin around the 464pt glass island so spring overshoot + elevation shadow never clip!
+        let targetWidth: CGFloat = 520
+        let targetHeight: CGFloat = notchH + 540
         let targetX = round(full.midX - targetWidth / 2)
         let finalFrame = NSRect(x: targetX, y: topAnchorY - targetHeight, width: targetWidth, height: targetHeight)
 
+        panel.alphaValue = 1
+        if panel.frame != finalFrame {
+            panel.setFrame(finalFrame, display: true)
+        }
+
         if previous == .hidden {
-            // Slide smoothly straight down out of the notch edge
-            let startFrame = NSRect(x: targetX, y: finalFrame.origin.y + 26, width: targetWidth, height: targetHeight)
-            if !panel.isVisible || panel.alphaValue < 0.05 {
-                panel.alphaValue = 0
-                panel.setFrame(startFrame, display: true)
-            }
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.26
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                panel.animator().alphaValue = 1
-                panel.animator().setFrame(finalFrame, display: true)
+            if !panel.isVisible {
+                // Start tucked inside the notch, then trigger the bouncy SwiftUI Dynamic Island spring on the next frame!
+                notchMetrics.isPresented = false
+                presentAnimationTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 16_000_000)
+                    guard !Task.isCancelled, let self, self.currentNotchPresentation != .hidden else { return }
+                    self.notchMetrics.isPresented = true
+                }
+            } else {
+                // User re-entered notch mid-retract: immediately bounce right back open!
+                notchMetrics.isPresented = true
             }
         } else {
-            // Already visible (.peeking -> .expanded): keep rock-steady in place with zero jump!
-            if panel.frame != finalFrame || panel.alphaValue < 1 {
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.16
-                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                    panel.animator().alphaValue = 1
-                    panel.animator().setFrame(finalFrame, display: true)
-                }
-            }
+            // Already open (.peeking -> .expanded): stay rock-steady with zero re-bounce!
+            notchMetrics.isPresented = true
         }
     }
 
     private func retractNotchPanel() {
-        guard let panel = hudPanel, panel.isVisible else { return }
-        var retracted = panel.frame
-        retracted.origin.y += 24
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.20
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            panel.animator().alphaValue = 0
-            panel.animator().setFrame(retracted, display: true)
-        }, completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.currentNotchPresentation == .hidden else { return }
-                self.hudPanel?.orderOut(nil)
-                self.hudPanel?.alphaValue = 1
-            }
-        })
+        presentAnimationTask?.cancel()
+        presentAnimationTask = nil
+        hideOrderOutTask?.cancel()
+        hideOrderOutTask = nil
+
+        guard hudPanel?.isVisible == true else {
+            notchMetrics.isPresented = false
+            return
+        }
+
+        // Trigger the snappy spring tuck-back directly into the MacBook notch, then orderOut once settled
+        notchMetrics.isPresented = false
+        hideOrderOutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 340_000_000)
+            guard !Task.isCancelled, let self, self.currentNotchPresentation == .hidden else { return }
+            self.hudPanel?.orderOut(nil)
+        }
     }
 
     /// Exposed for unit testing window geometry & state transitions.
