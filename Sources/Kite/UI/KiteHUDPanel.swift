@@ -24,20 +24,18 @@ public struct KiteHUDView: View {
         self.onOpenSettings = onOpenSettings
     }
 
-    private var showPopOutChat: Bool {
-        coordinator.notchPresentation == .expanded
-            && !coordinator.chatMessages.isEmpty
-            && coordinator.isChatExpanded
-    }
-
-    /// Adaptive conversation height: compact for 1-2 short messages, smoothly expanding up to 468pt for longer chats.
+    /// Adaptive conversation height: compact (~246pt) when empty, smoothly expanding up to 468pt for longer chats.
     private var adaptiveChatHeight: CGFloat {
+        if coordinator.chatMessages.isEmpty {
+            let extraControls: CGFloat = hasInlineControlCards ? 54 : 0
+            return min(340, 246 + extraControls)
+        }
         let msgCount = coordinator.chatMessages.count
         let slideCount = coordinator.chatMessages.reduce(0) { $0 + $1.tourStops.count + $1.walkthroughSteps.count }
         let textChars = coordinator.chatMessages.reduce(0) { $0 + $1.text.count }
-        let estimated = CGFloat(190 + msgCount * 42 + slideCount * 48 + min(120, textChars / 9))
+        let estimated = CGFloat(195 + msgCount * 44 + slideCount * 48 + min(120, textChars / 9))
         let extraControls: CGFloat = hasInlineControlCards ? 52 : 0
-        return min(468, max(276, estimated + extraControls))
+        return min(468, max(284, estimated + extraControls))
     }
 
     public var body: some View {
@@ -50,12 +48,24 @@ public struct KiteHUDView: View {
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))
             } else {
-                expandedNotchContent
+                // Always open directly into the unified notch-merged iOS Conversation Window (no old floating pill!)
+                VStack(spacing: 0) {
+                    popOutChatWindow(topNotchInset: notchMetrics.hasPhysicalNotch ? notchMetrics.notchHeight : 0)
+                        .onHover { hovering in
+                            isHoveringHUD = hovering
+                            coordinator.setHUDHovered(hovering)
+                        }
+                    Spacer(minLength: 0)
+                }
+                .frame(width: 496, alignment: .top)
+                .transition(.asymmetric(
+                    insertion: .scale(scale: 0.94, anchor: .top).combined(with: .opacity),
+                    removal: .scale(scale: 0.96, anchor: .top).combined(with: .opacity)
+                ))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(.spring(response: 0.30, dampingFraction: 0.84), value: coordinator.notchPresentation)
-        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: showPopOutChat)
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: adaptiveChatHeight)
         .animation(.easeOut(duration: 0.16), value: hasPromptText)
         .animation(.easeOut(duration: 0.18), value: coordinator.chatMessages.count)
@@ -76,15 +86,8 @@ public struct KiteHUDView: View {
                 }
             }
         }
-        .onChange(of: showPopOutChat) { _, popped in
-            if popped {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    isPromptFocused = true
-                }
-            }
-        }
         .onChange(of: isBusy) { wasBusy, nowBusy in
-            if wasBusy && !nowBusy && showPopOutChat {
+            if wasBusy && !nowBusy && coordinator.notchPresentation == .expanded {
                 isPromptFocused = true
             }
         }
@@ -172,114 +175,27 @@ public struct KiteHUDView: View {
 
     // MARK: - 2. Expanded Notch Content (Compact Capsule or Adaptive iOS Chat)
 
-    private var expandedNotchContent: some View {
-        let topClearance = notchMetrics.hasPhysicalNotch ? (notchMetrics.notchHeight + 6) : 6
-        return VStack(spacing: 8) {
-            if showPopOutChat {
-                popOutChatWindow(topNotchInset: notchMetrics.hasPhysicalNotch ? notchMetrics.notchHeight : 0)
-                    .onHover { hovering in
-                        isHoveringHUD = hovering
-                        coordinator.setHUDHovered(hovering)
-                    }
-                    .transition(.asymmetric(
-                        insertion: .scale(scale: 0.94, anchor: .top).combined(with: .opacity),
-                        removal: .scale(scale: 0.96, anchor: .top).combined(with: .opacity)
-                    ))
-            } else {
-                VStack(spacing: 8) {
-                    compactNotchCapsule
-                        .onHover { hovering in
-                            isHoveringHUD = hovering
-                            coordinator.setHUDHovered(hovering)
-                        }
-
-                    if case .error(let msg) = coordinator.state {
-                        errorBanner(msg)
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-
-                    if let confirmation = coordinator.pendingConfirmation {
-                        safetyConfirmationCard(confirmation)
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-
-                    if coordinator.isAutomationRunning {
-                        automationControlCard
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-
-                    if coordinator.isGuidedTourActive {
-                        guidedTourControlCard
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-
-                    if !coordinator.activeWalkthroughSteps.isEmpty {
-                        walkthroughNavigatorCard
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-
-                    if shouldShowSmartChips {
-                        smartQuickChipsBar
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-
-                    if !coordinator.chatMessages.isEmpty && !coordinator.isChatExpanded {
-                        Button {
-                            coordinator.noteHUDInteraction()
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
-                                coordinator.isChatExpanded = true
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "bubble.left.and.bubble.right.fill")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(GoogleGeminiPalette.blue)
-                                Text("Open Chat (\(coordinator.chatMessages.count))")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.9))
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.white.opacity(0.55))
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5.5)
-                            .background(
-                                Capsule()
-                                    .fill(Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.95))
-                                    .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.8))
-                                    .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .transition(.opacity)
-                    }
-
-                    if showActivityDrawer {
-                        activityDrawerCard
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-                }
-                .padding(.top, topClearance)
-                .padding(.horizontal, 10)
+    private var emptyChatWelcomeArea: some View {
+        VStack(spacing: 12) {
+            Spacer(minLength: 4)
+            HStack(spacing: 7) {
+                AnimatedGeminiSparkle(state: coordinator.state, audioLevel: 0, size: 18)
+                    .frame(width: 20, height: 20)
+                Text(
+                    coordinator.activeTargetAppName.isEmpty
+                        ? "How can I help on your screen?"
+                        : "Ask about \(coordinator.activeTargetAppName) or tell Kite what to do"
+                )
+                .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(0.72))
+                .lineLimit(1)
             }
 
-            Spacer(minLength: 0)
+            smartQuickChipsBar
+            Spacer(minLength: 4)
         }
-        .frame(width: 496, alignment: .top)
-    }
-
-    private var shouldShowSmartChips: Bool {
-        !showPopOutChat
-            && !hasPromptText
-            && !isBusy
-            && !coordinator.isDictating
-            && !coordinator.isLiveSessionActive
-            && !coordinator.isAutomationRunning
-            && !coordinator.isGuidedTourActive
-            && coordinator.activeWalkthroughSteps.isEmpty
-            && coordinator.pendingConfirmation == nil
-            && coordinator.chatMessages.isEmpty
-            && !showActivityDrawer
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 14)
     }
 
     private var smartQuickChipsBar: some View {
@@ -314,67 +230,7 @@ public struct KiteHUDView: View {
         }
     }
 
-    // MARK: - 3. Compact Top-Notch Prompt Capsule
-
-    private var compactNotchCapsule: some View {
-        HStack(spacing: 10) {
-            AnimatedGeminiSparkle(
-                state: coordinator.state,
-                audioLevel: max(coordinator.inputAudioLevel, coordinator.outputAudioLevel),
-                size: 22
-            )
-            .frame(width: 26, height: 26)
-            .padding(.leading, 2)
-
-            TextField(promptPlaceholder, text: $coordinator.promptText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(.white)
-                .focused($isPromptFocused)
-                .onSubmit { coordinator.submitPrompt() }
-                .onChange(of: coordinator.promptText) { _, _ in
-                    coordinator.noteHUDInteraction()
-                }
-
-            if isBusy {
-                Text(coordinator.state.statusLabel)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .lineLimit(1)
-                    .frame(maxWidth: 110, alignment: .trailing)
-            } else if coordinator.selectedRegion != nil {
-                selectedRegionBadge
-            }
-
-            micButton
-            toolsMenuButton(icon: "ellipsis")
-            sendOrStopButton
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: coordinator.notchPresentation != .expanded)) { timeline in
-                let angle = (timeline.date.timeIntervalSinceReferenceDate * 18.0).truncatingRemainder(dividingBy: 360)
-                let flow = GoogleGeminiPalette.angularGradient(angleDegrees: angle)
-                ZStack {
-                    Capsule(style: .continuous)
-                        .stroke(flow, lineWidth: isActivelyEngaged ? 4.0 : 2.2)
-                        .blur(radius: isActivelyEngaged ? 8 : 5)
-                        .opacity(isActivelyEngaged ? 0.65 : 0.34)
-
-                    Capsule(style: .continuous)
-                        .fill(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.96))
-
-                    Capsule(style: .continuous)
-                        .stroke(flow, lineWidth: isActivelyEngaged ? 1.5 : 1.1)
-                        .opacity(isActivelyEngaged ? 0.92 : 0.58)
-                }
-                .shadow(color: .black.opacity(0.42), radius: 20, y: 10)
-            }
-        )
-    }
-
-    // MARK: - 4. Notch-Connected Adaptive iOS Messages Conversation Window
+    // MARK: - 3. Notch-Connected Adaptive iOS Messages Conversation Window
 
     private func popOutChatWindow(topNotchInset: CGFloat) -> some View {
         let isMergedNotch = topNotchInset > 0
@@ -429,24 +285,23 @@ public struct KiteHUDView: View {
                     .help("Clear on-screen highlight")
                 }
 
-                Button {
-                    coordinator.noteHUDInteraction()
-                    coordinator.startNewChat()
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(Color.white.opacity(0.07)))
+                if !coordinator.chatMessages.isEmpty {
+                    Button {
+                        coordinator.noteHUDInteraction()
+                        coordinator.startNewChat()
+                    } label: {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .frame(width: 26, height: 26)
+                            .background(Circle().fill(Color.white.opacity(0.07)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("New Chat")
                 }
-                .buttonStyle(.plain)
-                .help("New Chat")
 
                 Button {
-                    coordinator.noteHUDInteraction()
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                        coordinator.isChatExpanded = false
-                    }
+                    coordinator.dismiss()
                 } label: {
                     Image(systemName: "chevron.up")
                         .font(.system(size: 10.5, weight: .bold))
@@ -455,19 +310,7 @@ public struct KiteHUDView: View {
                         .background(Circle().fill(Color.white.opacity(0.07)))
                 }
                 .buttonStyle(.plain)
-                .help("Collapse to Notch Bar")
-
-                Button {
-                    coordinator.dismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(Color.white.opacity(0.07)))
-                }
-                .buttonStyle(.plain)
-                .help("Retract into Notch (⌥Space)")
+                .help("Retract into Notch (Esc / ⌥Space)")
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
@@ -475,34 +318,38 @@ public struct KiteHUDView: View {
 
             Divider().overlay(Color.white.opacity(0.08))
 
-            // B. Scrollable iOS Messages Conversation Feed (Messages on Top!)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(Array(coordinator.chatMessages.enumerated()), id: \.element.id) { idx, msg in
-                            let isLatestAssistant = msg.role == .assistant && idx == coordinator.chatMessages.count - 1
-                            iOSChatBubbleRow(msg, isLatestAssistant: isLatestAssistant)
-                                .id(msg.id)
-                        }
+            // B. Scrollable iOS Messages Conversation Feed (or Clean Welcome + Smart Quick Chips when empty!)
+            if coordinator.chatMessages.isEmpty && !shouldShowTypingIndicator {
+                emptyChatWelcomeArea
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            ForEach(Array(coordinator.chatMessages.enumerated()), id: \.element.id) { idx, msg in
+                                let isLatestAssistant = msg.role == .assistant && idx == coordinator.chatMessages.count - 1
+                                iOSChatBubbleRow(msg, isLatestAssistant: isLatestAssistant)
+                                    .id(msg.id)
+                            }
 
-                        if shouldShowTypingIndicator {
-                            iOSTypingIndicatorBubble()
-                                .id("kite-typing-indicator")
-                                .transition(.scale(scale: 0.85, anchor: .bottomLeading).combined(with: .opacity))
+                            if shouldShowTypingIndicator {
+                                iOSTypingIndicatorBubble()
+                                    .id("kite-typing-indicator")
+                                    .transition(.scale(scale: 0.85, anchor: .bottomLeading).combined(with: .opacity))
+                            }
                         }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onChange(of: coordinator.chatMessages.count) { _, _ in
-                    scrollToBottom(proxy)
-                }
-                .onChange(of: coordinator.chatMessages.last?.text) { _, _ in
-                    scrollToBottom(proxy)
-                }
-                .onChange(of: shouldShowTypingIndicator) { _, _ in
-                    scrollToBottom(proxy)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onChange(of: coordinator.chatMessages.count) { _, _ in
+                        scrollToBottom(proxy)
+                    }
+                    .onChange(of: coordinator.chatMessages.last?.text) { _, _ in
+                        scrollToBottom(proxy)
+                    }
+                    .onChange(of: shouldShowTypingIndicator) { _, _ in
+                        scrollToBottom(proxy)
+                    }
                 }
             }
 

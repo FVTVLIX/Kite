@@ -54,16 +54,13 @@ public final class OverlayWindowController {
             if self.coordinator.notchPresentation == .peeking {
                 return frame
             }
-            // Keep lower transparent area click-through when only the compact notch capsule is open
-            if self.coordinator.chatMessages.isEmpty
-                && self.coordinator.pendingConfirmation == nil
-                && !self.coordinator.isAutomationRunning
-                && !self.coordinator.isGuidedTourActive
-                && self.coordinator.activeWalkthroughSteps.isEmpty {
-                let topHeight: CGFloat = self.notchMetrics.hasPhysicalNotch ? (self.notchMetrics.notchHeight + 110) : 116
-                frame.origin.y = frame.maxY - topHeight
-                frame.size.height = topHeight
-            }
+            // Keep lower transparent space below the adaptive chat card click-through
+            let visibleHeight: CGFloat = self.coordinator.chatMessages.isEmpty
+                ? (self.notchMetrics.notchHeight + 275)
+                : (self.notchMetrics.notchHeight + 485)
+            let clampedH = min(frame.size.height, visibleHeight)
+            frame.origin.y = frame.maxY - clampedH
+            frame.size.height = clampedH
             return frame
         }
 

@@ -260,10 +260,8 @@ public final class KiteCoordinator: ObservableObject {
         cancelNotchHoverTimers()
         isStarVisible = true
         isSummoned = true
+        isChatExpanded = true
         notchPresentation = .expanded
-        if !chatMessages.isEmpty {
-            isChatExpanded = true
-        }
         state = .summoned
 
         // Ensure the Kite Star is positioned right beside the user's cursor immediately
@@ -345,17 +343,7 @@ public final class KiteCoordinator: ObservableObject {
             hudAutoHideTask?.cancel()
             notchHoverLeaveTask?.cancel()
             notchHoverLeaveTask = nil
-            // If user hovers directly onto the peeking notch lip, smoothly expand into the chat/prompt after a brief moment
-            if notchPresentation == .peeking && notchPeekExpandTask == nil {
-                notchPeekExpandTask = Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: 240_000_000)
-                    guard !Task.isCancelled, let self, self.notchPresentation == .peeking, self.isHUDHovered else { return }
-                    self.summon()
-                }
-            }
         } else {
-            notchPeekExpandTask?.cancel()
-            notchPeekExpandTask = nil
             if notchPresentation == .peeking {
                 schedulePeekRetract()
             } else {
@@ -734,11 +722,7 @@ public final class KiteCoordinator: ObservableObject {
 
     public func dismissResponseCard() {
         talkBackEngine.stop()
-        isChatExpanded = false
-        cursorBubbleText = ""
-        if case .guiding = state, annotations.isEmpty {
-            state = .summoned
-        }
+        dismiss()
     }
 
     public func startNewChat() {
