@@ -288,11 +288,14 @@ public final class KiteCoordinator: ObservableObject {
         scheduleHUDAutoHide()
     }
 
-    /// Retracts a hover-peeked chat window smoothly back up into the notch when the cursor moves away.
+    /// Retracts a hover-peeked chat window smoothly back up into the notch when the cursor moves away,
+    /// returning keyboard focus back to the user's previous app if Kite is still frontmost.
     public func retractNotchFromPeek() {
         guard notchPresentation == .peeking, !isNotchPinned else { return }
+        guard promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         cancelNotchHoverTimers()
         notchPresentation = .hidden
+        restoreExternalAppFocusIfKiteFrontmost()
     }
 
     /// Pins or unpins the notch chat window so it stays open while working across other apps.
@@ -353,6 +356,7 @@ public final class KiteCoordinator: ObservableObject {
         state = isStarVisible ? .summoned : .dormant
         isSummoned = false
         notchPresentation = .hidden
+        restoreExternalAppFocusIfKiteFrontmost()
     }
 
     private func cancelNotchHoverTimers() {
@@ -414,13 +418,25 @@ public final class KiteCoordinator: ObservableObject {
         notchHoverLeaveTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled, let self else { return }
-            if self.notchPresentation == .peeking && !self.isHUDHovered && !self.isCursorInNotchZone {
-                self.retractNotchFromPeek()
+            guard self.notchPresentation == .peeking,
+                  !self.isNotchPinned,
+                  !self.isHUDHovered,
+                  !self.isCursorInNotchZone,
+                  !self.isDictating,
+                  self.promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return
             }
+            if case .thinking = self.state { return }
+            if case .acting = self.state { return }
+            self.retractNotchFromPeek()
         }
     }
 
     public func noteHUDInteraction() {
+        if notchPresentation == .peeking && !promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            engageNotchChatFromPeek()
+            return
+        }
         scheduleHUDAutoHide()
     }
 
@@ -2314,6 +2330,13 @@ public final class KiteCoordinator: ObservableObject {
     private func reactivateExternalAppIfNeeded() {
         guard let app = lastExternalApp, !app.isTerminated else { return }
         app.activate(options: [])
+    }
+
+    private func restoreExternalAppFocusIfKiteFrontmost() {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier else {
+            return
+        }
+        reactivateExternalAppIfNeeded()
     }
 
     /// Runs a lightweight cleanup timer ONLY while temporary annotations (e.g. click ripples) exist.

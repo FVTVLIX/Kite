@@ -168,8 +168,9 @@ public final class OverlayWindowController {
             updateNotchMetrics(for: screen)
             syncDynamicWindows()
             positionNotchPanel(for: .peeking, on: screen, fromPrevious: previous)
-            // Peek WITHOUT stealing keyboard focus from the user's active app!
-            hudPanel?.orderFrontRegardless()
+            // Bring Kite to the front & focus the composer immediately on hover so user can type right away!
+            NSApp.activate(ignoringOtherApps: true)
+            hudPanel?.makeKeyAndOrderFront(nil)
 
         case .expanded:
             let screen = targetScreen()

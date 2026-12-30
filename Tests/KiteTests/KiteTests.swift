@@ -1004,6 +1004,17 @@ final class KiteTests: XCTestCase {
         XCTAssertEqual(coord.notchPresentation, .hidden)
         XCTAssertFalse(coord.isSummoned)
 
+        // Typing directly on hover promotes .peeking -> .expanded and prevents accidental hover-retract
+        coord.peekNotch()
+        XCTAssertEqual(coord.notchPresentation, .peeking)
+        coord.promptText = "summarize this"
+        coord.noteHUDInteraction()
+        XCTAssertEqual(coord.notchPresentation, .expanded)
+        coord.retractNotchFromPeek()
+        XCTAssertEqual(coord.notchPresentation, .expanded)
+        coord.promptText = ""
+        coord.dismiss()
+
         // Pinning prevents peek retract until unpinned
         coord.peekNotch()
         coord.toggleNotchPinned()

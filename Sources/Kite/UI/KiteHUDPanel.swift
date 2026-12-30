@@ -153,22 +153,38 @@ public struct KiteHUDView: View {
         .animation(.easeOut(duration: 0.18), value: coordinator.isGuidedTourActive)
         .animation(.easeOut(duration: 0.18), value: coordinator.activeWalkthroughSteps.count)
         .onAppear {
-            if coordinator.notchPresentation == .expanded && coordinator.selectedNotchTab == .chat {
+            if coordinator.notchPresentation != .hidden && coordinator.selectedNotchTab == .chat {
                 isPromptFocused = true
                 coordinator.noteHUDInteraction()
             }
         }
         .onChange(of: coordinator.notchPresentation) { _, newValue in
-            if newValue == .expanded && coordinator.selectedNotchTab == .chat {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            if newValue != .hidden && coordinator.selectedNotchTab == .chat {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
                     isPromptFocused = true
                 }
             } else if newValue == .hidden {
                 isPromptFocused = false
             }
         }
+        .onChange(of: notchMetrics.isPresented) { _, presented in
+            if presented && coordinator.selectedNotchTab == .chat {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                    isPromptFocused = true
+                }
+            }
+        }
+        .onChange(of: coordinator.selectedNotchTab) { _, newTab in
+            if newTab == .chat && coordinator.notchPresentation != .hidden {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    isPromptFocused = true
+                }
+            } else {
+                isPromptFocused = false
+            }
+        }
         .onChange(of: isBusy) { wasBusy, nowBusy in
-            if wasBusy && !nowBusy && coordinator.notchPresentation == .expanded && coordinator.selectedNotchTab == .chat {
+            if wasBusy && !nowBusy && coordinator.notchPresentation != .hidden && coordinator.selectedNotchTab == .chat {
                 isPromptFocused = true
             }
         }
