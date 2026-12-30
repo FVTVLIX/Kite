@@ -78,12 +78,15 @@ public final class OverlayWindowController {
                 || self.coordinator.isAutomationRunning
                 || self.coordinator.isGuidedTourActive
                 || !self.coordinator.activeWalkthroughSteps.isEmpty
+            let sizePreset = self.coordinator.settings.notchSize
             let chatHeight = KiteHUDView.adaptiveChatHeight(
                 messages: self.coordinator.chatMessages,
-                hasInlineControlCards: hasControls
+                hasInlineControlCards: hasControls,
+                sizePreset: sizePreset,
+                showCustomizeDrawer: false
             )
-            let visibleHeight = min(panel.frame.size.height, self.notchMetrics.notchHeight + chatHeight + 16)
-            let cardWidth = min(panel.frame.size.width, 480)
+            let visibleHeight = min(panel.frame.size.height, self.notchMetrics.notchHeight + max(chatHeight, 360) + 20)
+            let cardWidth = min(panel.frame.size.width, sizePreset.cardWidth + 12)
             return CGRect(
                 x: panel.frame.midX - cardWidth / 2,
                 y: panel.frame.maxY - visibleHeight,
@@ -387,9 +390,8 @@ public final class OverlayWindowController {
             : .statusBar
 
         let topAnchorY: CGFloat = hasNotch ? full.maxY : (visible.maxY - 6)
-        // Ample transparent margin around the 464pt glass island so spring overshoot + elevation shadow never clip!
-        let targetWidth: CGFloat = 520
-        let targetHeight: CGFloat = notchH + 540
+        let targetWidth: CGFloat = coordinator.settings.notchSize.panelWidth
+        let targetHeight: CGFloat = notchH + 660
         let targetX = round(full.midX - targetWidth / 2)
         let finalFrame = NSRect(x: targetX, y: topAnchorY - targetHeight, width: targetWidth, height: targetHeight)
 
@@ -435,6 +437,13 @@ public final class OverlayWindowController {
             guard !Task.isCancelled, let self, self.currentNotchPresentation == .hidden else { return }
             self.hudPanel?.orderOut(nil)
         }
+    }
+
+    public func repositionHUDForSettingsChange() {
+        guard currentNotchPresentation != .hidden, hudPanel != nil else { return }
+        let screen = targetScreen()
+        updateNotchMetrics(for: screen)
+        positionNotchPanel(for: currentNotchPresentation, on: screen, fromPrevious: currentNotchPresentation)
     }
 
     /// Exposed for unit testing window geometry & state transitions.

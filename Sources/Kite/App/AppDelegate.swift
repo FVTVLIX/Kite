@@ -193,6 +193,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
+        coordinator.$settings
+            .map(\.notchSize)
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.overlayController?.repositionHUDForSettingsChange()
+            }
+            .store(in: &cancellables)
+
         // Sync tiny starWindow vs expanded bubble & on-demand full-screen overlay ONLY when relevant state changes
         Publishers.MergeMany(
             coordinator.$state.map { _ in () }.eraseToAnyPublisher(),

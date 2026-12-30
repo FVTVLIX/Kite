@@ -251,6 +251,29 @@ public struct SettingsView: View {
                 Toggle("Speak replies aloud", isOn: $coordinator.settings.speakResponsesAloud)
             }
 
+            Section("Notch Liquid Glass & Layout") {
+                Picker("Glass Style", selection: $coordinator.settings.notchGlassStyle) {
+                    ForEach(NotchGlassStyle.allCases) { style in
+                        Text(style.rawValue).tag(style)
+                    }
+                }
+                Picker("Accent Tint", selection: $coordinator.settings.notchTint) {
+                    ForEach(NotchTintPreset.allCases) { preset in
+                        Text(preset.rawValue).tag(preset)
+                    }
+                }
+                Picker("Notch Size", selection: $coordinator.settings.notchSize) {
+                    ForEach(NotchSizePreset.allCases) { size in
+                        Text(size.rawValue).tag(size)
+                    }
+                }
+                Picker("Spring Animation", selection: $coordinator.settings.notchAnimationStyle) {
+                    ForEach(NotchAnimationStyle.allCases) { anim in
+                        Text(anim.rawValue).tag(anim)
+                    }
+                }
+            }
+
             Section("Appearance & Auto-Hide") {
                 LabeledContent("Cursor Star Size") {
                     HStack(spacing: 8) {

@@ -1004,19 +1004,35 @@ final class KiteTests: XCTestCase {
         XCTAssertEqual(coord.notchPresentation, .hidden)
         XCTAssertFalse(coord.isSummoned)
 
-        // Verify OverlayWindowController keeps one consistent unified window size (no flip/jump between peek & expanded!)
+        // Pinning prevents peek retract until unpinned
+        coord.peekNotch()
+        coord.toggleNotchPinned()
+        XCTAssertTrue(coord.isNotchPinned)
+        XCTAssertEqual(coord.notchPresentation, .expanded)
+        coord.retractNotchFromPeek()
+        XCTAssertEqual(coord.notchPresentation, .expanded)
+        coord.isNotchPinned = false
+        coord.dismiss()
+        XCTAssertEqual(coord.notchPresentation, .hidden)
+
+        // Verify OverlayWindowController keeps one consistent unified window size and responds to NotchSizePreset
         let controller = OverlayWindowController(coordinator: coord, onOpenSettings: {})
         controller.setNotchPresentation(.peeking)
         let peekFrame = controller.debugHUDPanelFrame
         let peekContentSize = controller.debugHUDContentViewSize
+        let expectedWidth = coord.settings.notchSize.panelWidth
         XCTAssertNotNil(peekFrame)
-        XCTAssertEqual(peekFrame?.width ?? 0, 520, accuracy: 0.5)
-        XCTAssertEqual(peekContentSize?.width ?? 0, 520, accuracy: 0.5)
+        XCTAssertEqual(peekFrame?.width ?? 0, expectedWidth, accuracy: 0.5)
+        XCTAssertEqual(peekContentSize?.width ?? 0, expectedWidth, accuracy: 0.5)
 
         controller.setNotchPresentation(.expanded)
         let expandedFrame = controller.debugHUDPanelFrame
         XCTAssertEqual(expandedFrame?.width ?? 0, peekFrame?.width ?? -1, accuracy: 0.5)
         XCTAssertEqual(expandedFrame?.height ?? 0, peekFrame?.height ?? -1, accuracy: 0.5)
+
+        coord.settings.notchSize = .wide
+        controller.repositionHUDForSettingsChange()
+        XCTAssertEqual(controller.debugHUDPanelFrame?.width ?? 0, NotchSizePreset.wide.panelWidth, accuracy: 0.5)
 
         controller.setNotchPresentation(.hidden)
     }

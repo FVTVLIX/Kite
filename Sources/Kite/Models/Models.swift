@@ -48,6 +48,80 @@ public enum NotchPresentation: String, Equatable, Sendable {
     case expanded
 }
 
+public enum NotchGlassStyle: String, CaseIterable, Identifiable, Codable, Sendable {
+    case liquidClear = "Liquid Clear"
+    case liquidGlass = "Liquid Glass"
+    case obsidian = "Obsidian"
+    case aurora = "Aurora"
+
+    public var id: String { rawValue }
+
+    public var shortLabel: String {
+        switch self {
+        case .liquidClear: return "Clear"
+        case .liquidGlass: return "Glass"
+        case .obsidian: return "Obsidian"
+        case .aurora: return "Aurora"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .liquidClear: return "drop"
+        case .liquidGlass: return "sparkles.rectangle.stack"
+        case .obsidian: return "moon.fill"
+        case .aurora: return "rainbow"
+        }
+    }
+}
+
+public enum NotchTintPreset: String, CaseIterable, Identifiable, Codable, Sendable {
+    case adaptive = "Adaptive"
+    case blue = "Blue"
+    case purple = "Iris"
+    case green = "Emerald"
+    case rose = "Rose"
+    case amber = "Amber"
+
+    public var id: String { rawValue }
+}
+
+public enum NotchSizePreset: String, CaseIterable, Identifiable, Codable, Sendable {
+    case compact = "Compact"
+    case standard = "Standard"
+    case wide = "Wide"
+
+    public var id: String { rawValue }
+
+    public var cardWidth: CGFloat {
+        switch self {
+        case .compact: return 424
+        case .standard: return 484
+        case .wide: return 568
+        }
+    }
+
+    public var panelWidth: CGFloat {
+        cardWidth + 56
+    }
+
+    public var maxChatHeight: CGFloat {
+        switch self {
+        case .compact: return 410
+        case .standard: return 490
+        case .wide: return 560
+        }
+    }
+}
+
+public enum NotchAnimationStyle: String, CaseIterable, Identifiable, Codable, Sendable {
+    case bouncy = "Bouncy"
+    case smooth = "Smooth"
+    case snappy = "Snappy"
+
+    public var id: String { rawValue }
+}
+
 // MARK: - Interaction Modes
 
 public enum KiteMode: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -125,6 +199,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var bubbleAutoHideSeconds: Double = 6.0
     public var starSize: Double = 24.0
     public var bubbleColorSpeed: Double = 1.0
+    public var notchGlassStyle: NotchGlassStyle = .liquidGlass
+    public var notchTint: NotchTintPreset = .adaptive
+    public var notchSize: NotchSizePreset = .standard
+    public var notchAnimationStyle: NotchAnimationStyle = .bouncy
     public var enableLocalMemory: Bool = true
     public var hasCompletedOnboarding: Bool = false
 
@@ -166,6 +244,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         bubbleAutoHideSeconds = try c.decodeIfPresent(Double.self, forKey: .bubbleAutoHideSeconds) ?? defaults.bubbleAutoHideSeconds
         starSize = try c.decodeIfPresent(Double.self, forKey: .starSize) ?? defaults.starSize
         bubbleColorSpeed = try c.decodeIfPresent(Double.self, forKey: .bubbleColorSpeed) ?? defaults.bubbleColorSpeed
+        notchGlassStyle = (try? c.decodeIfPresent(NotchGlassStyle.self, forKey: .notchGlassStyle)) ?? defaults.notchGlassStyle
+        notchTint = (try? c.decodeIfPresent(NotchTintPreset.self, forKey: .notchTint)) ?? defaults.notchTint
+        notchSize = (try? c.decodeIfPresent(NotchSizePreset.self, forKey: .notchSize)) ?? defaults.notchSize
+        notchAnimationStyle = (try? c.decodeIfPresent(NotchAnimationStyle.self, forKey: .notchAnimationStyle)) ?? defaults.notchAnimationStyle
         enableLocalMemory = try c.decodeIfPresent(Bool.self, forKey: .enableLocalMemory) ?? defaults.enableLocalMemory
         hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? defaults.hasCompletedOnboarding
         redactedBundleIDs = try c.decodeIfPresent([String].self, forKey: .redactedBundleIDs) ?? defaults.redactedBundleIDs

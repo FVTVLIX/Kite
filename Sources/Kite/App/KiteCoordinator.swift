@@ -97,6 +97,7 @@ public final class KiteCoordinator: ObservableObject {
     // Contextual Multi-Turn Notch Chat
     @Published public var chatMessages: [KiteChatMessage] = []
     @Published public var isChatExpanded: Bool = true
+    @Published public var isNotchPinned: Bool = false
     @Published public var activeHighlightedSlideID: UUID?
 
     // Milestone 6: In-App GitHub Release Update Checker
@@ -266,9 +267,25 @@ public final class KiteCoordinator: ObservableObject {
 
     /// Retracts a hover-peeked chat window smoothly back up into the notch when the cursor moves away.
     public func retractNotchFromPeek() {
-        guard notchPresentation == .peeking else { return }
+        guard notchPresentation == .peeking, !isNotchPinned else { return }
         cancelNotchHoverTimers()
         notchPresentation = .hidden
+    }
+
+    /// Pins or unpins the notch chat window so it stays open while working across other apps.
+    public func toggleNotchPinned() {
+        isNotchPinned.toggle()
+        if isNotchPinned {
+            cancelAutoHideTimers()
+            cancelNotchHoverTimers()
+            if notchPresentation == .peeking {
+                engageNotchChatFromPeek()
+            } else if notchPresentation == .hidden {
+                summon()
+            }
+        } else {
+            scheduleHUDAutoHide()
+        }
     }
 
     /// Expands from either `.hidden` or `.peeking` into the full interactive Notch Prompt / iOS Chat window.
@@ -421,16 +438,17 @@ public final class KiteCoordinator: ObservableObject {
     }
 
     /// Auto-hides the Top-Notch HUD capsule after inactivity when idle.
-    /// Keeps active chat conversations open longer (and never erases chat history on hide!).
+    /// Keeps pinned chats and active conversations open longer (and never erases chat history on hide!).
     public func scheduleHUDAutoHide() {
         hudAutoHideTask?.cancel()
-        guard isSummoned, settings.hudAutoHideSeconds > 0 else { return }
+        guard isSummoned, !isNotchPinned, settings.hudAutoHideSeconds > 0 else { return }
         let base = max(4.0, settings.hudAutoHideSeconds)
         let delay = (!chatMessages.isEmpty && isChatExpanded) ? max(base * 3.0, 35.0) : base
         hudAutoHideTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }
             guard self.isSummoned,
+                  !self.isNotchPinned,
                   !self.isHUDHovered,
                   !self.isDictating,
                   !self.isLiveSessionActive,
