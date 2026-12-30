@@ -87,8 +87,9 @@ public final class OverlayWindowController {
                 sizePreset: sizePreset,
                 selectedTab: self.coordinator.selectedNotchTab
             )
-            let visibleHeight = min(panel.frame.size.height, self.notchMetrics.notchHeight + max(chatHeight, 290) + 20)
-            let cardWidth = min(panel.frame.size.width, sizePreset.cardWidth + 36)
+            let wingH: CGFloat = self.notchMetrics.hasPhysicalNotch ? max(36, self.notchMetrics.notchHeight) : 40
+            let visibleHeight = min(panel.frame.size.height, wingH + chatHeight + 12)
+            let cardWidth = min(panel.frame.size.width, sizePreset.cardWidth + 32)
             return CGRect(
                 x: panel.frame.midX - cardWidth / 2,
                 y: panel.frame.maxY - visibleHeight,

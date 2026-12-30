@@ -168,6 +168,7 @@ public final class KiteCoordinator: ObservableObject {
     private var bubbleAutoHideTask: Task<Void, Never>?
     private var notchHoverEnterTask: Task<Void, Never>?
     private var notchHoverLeaveTask: Task<Void, Never>?
+    private var notchOpenedAt: Date = .distantPast
     private var isCursorInNotchZone: Bool = false
     private var isHUDHovered: Bool = false
     private var confirmationContinuation: CheckedContinuation<Bool, Never>?
@@ -258,10 +259,11 @@ public final class KiteCoordinator: ObservableObject {
         }
     }
 
-    /// Gently slides the unified iOS Chat window straight down from the top notch on hover (without stealing focus!).
+    /// Gently slides the unified iOS Chat window straight down from the top notch on hover.
     public func peekNotch() {
         guard notchPresentation == .hidden, !isSelectingRegion else { return }
         cancelNotchHoverTimers()
+        notchOpenedAt = Date()
         notchPresentation = .peeking
         performNotchHaptic(.alignment)
         if selectedNotchTab == .media {
@@ -269,12 +271,9 @@ public final class KiteCoordinator: ObservableObject {
         }
     }
 
-    /// Promotes a hover-peeked chat window into full interactive focus when the user clicks inside it.
+    /// Promotes a hover-peeked chat window into full interactive focus when the user clicks or types.
     public func engageNotchChatFromPeek() {
         guard notchPresentation == .peeking else {
-            if notchPresentation == .expanded {
-                noteHUDInteraction()
-            }
             return
         }
         cancelAutoHideTimers()
@@ -285,16 +284,19 @@ public final class KiteCoordinator: ObservableObject {
         if state == .dormant {
             state = .summoned
         }
-        scheduleHUDAutoHide()
     }
 
-    /// Retracts a hover-peeked chat window smoothly back up into the notch when the cursor moves away,
+    /// Retracts the notch smoothly back into the bezel when the cursor leaves,
     /// returning keyboard focus back to the user's previous app if Kite is still frontmost.
     public func retractNotchFromPeek() {
-        guard notchPresentation == .peeking, !isNotchPinned else { return }
+        guard notchPresentation != .hidden, !isNotchPinned else { return }
         guard promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         cancelNotchHoverTimers()
+        isSummoned = false
         notchPresentation = .hidden
+        if state == .dormant {
+            state = isStarVisible ? .summoned : .dormant
+        }
         restoreExternalAppFocusIfKiteFrontmost()
     }
 
@@ -310,16 +312,15 @@ public final class KiteCoordinator: ObservableObject {
             } else if notchPresentation == .hidden {
                 summon()
             }
-        } else {
-            scheduleHUDAutoHide()
         }
     }
 
-    /// Expands from either `.hidden` or `.peeking` into the full interactive Notch Prompt / iOS Chat window.
+    /// Expands from either `.hidden` or `.peeking` into the full interactive Notch window.
     public func summon() {
         refreshPermissions()
         cancelAutoHideTimers()
         cancelNotchHoverTimers()
+        notchOpenedAt = Date()
         isStarVisible = true
         isSummoned = true
         isChatExpanded = true
@@ -334,7 +335,6 @@ public final class KiteCoordinator: ObservableObject {
             y: min(max(landingPoint.y - 15, 28), 972)
         )
         onStarScreenPointChanged?(currentStarScreenPoint())
-        scheduleHUDAutoHide()
     }
 
     /// Smoothly retracts the Top-Notch window back into the notch while keeping the Kite Star visible on the cursor!
@@ -399,30 +399,27 @@ public final class KiteCoordinator: ObservableObject {
     }
 
     public func setHUDHovered(_ hovered: Bool) {
+        // Hover detection is driven strictly by hardware screen coordinates in handleRawMouseMoved()
+        // to eliminate SwiftUI spring-animation .onHover oscillation/flicker.
         isHUDHovered = hovered
-        if hovered {
-            hudAutoHideTask?.cancel()
-            notchHoverLeaveTask?.cancel()
-            notchHoverLeaveTask = nil
-        } else {
-            if notchPresentation == .peeking {
-                schedulePeekRetract()
-            } else {
-                scheduleHUDAutoHide()
-            }
-        }
     }
 
     private func schedulePeekRetract() {
-        notchHoverLeaveTask?.cancel()
+        guard settings.autoHideOnHoverLeave, !isNotchPinned else { return }
+        guard notchHoverLeaveTask == nil else { return }
         notchHoverLeaveTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(nanoseconds: 220_000_000)
             guard !Task.isCancelled, let self else { return }
-            guard self.notchPresentation == .peeking,
+            self.notchHoverLeaveTask = nil
+            guard self.settings.autoHideOnHoverLeave,
+                  self.notchPresentation != .hidden,
                   !self.isNotchPinned,
-                  !self.isHUDHovered,
                   !self.isCursorInNotchZone,
                   !self.isDictating,
+                  !self.isLiveSessionActive,
+                  !self.isAutomationRunning,
+                  !self.isGuidedTourActive,
+                  self.pendingConfirmation == nil,
                   self.promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return
             }
@@ -435,9 +432,7 @@ public final class KiteCoordinator: ObservableObject {
     public func noteHUDInteraction() {
         if notchPresentation == .peeking && !promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             engageNotchChatFromPeek()
-            return
         }
-        scheduleHUDAutoHide()
     }
 
     /// Auto-hides the floating cursor speech bubble cleanly after a task/response finishes!
@@ -477,34 +472,13 @@ public final class KiteCoordinator: ObservableObject {
         }
     }
 
-    /// Auto-hides the Top-Notch HUD capsule after inactivity when idle.
-    /// Keeps pinned chats and active conversations open longer (and never erases chat history on hide!).
+    /// Kept as a clean hook for post-task completion; timed seconds countdown has been replaced by
+    /// `settings.autoHideOnHoverLeave` so the notch tucks away naturally whenever the cursor leaves.
     public func scheduleHUDAutoHide() {
         hudAutoHideTask?.cancel()
-        guard isSummoned, !isNotchPinned, settings.hudAutoHideSeconds > 0 else { return }
-        let base = max(4.0, settings.hudAutoHideSeconds)
-        let delay = (!chatMessages.isEmpty && isChatExpanded) ? max(base * 3.0, 35.0) : base
-        hudAutoHideTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled, let self else { return }
-            guard self.isSummoned,
-                  !self.isNotchPinned,
-                  !self.isHUDHovered,
-                  !self.isDictating,
-                  !self.isLiveSessionActive,
-                  !self.isSelectingRegion,
-                  !self.isSpeakingReply,
-                  !self.isAutomationRunning,
-                  !self.isGuidedTourActive,
-                  self.cursorBubbleText.isEmpty,
-                  self.activeWalkthroughSteps.isEmpty,
-                  self.pendingConfirmation == nil,
-                  self.promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return
-            }
-            if case .thinking = self.state { return }
-            if case .acting = self.state { return }
-            self.dismiss()
+        hudAutoHideTask = nil
+        if settings.autoHideOnHoverLeave && notchPresentation != .hidden && !isNotchPinned && !isCursorInNotchZone {
+            schedulePeekRetract()
         }
     }
 
@@ -2105,8 +2079,8 @@ public final class KiteCoordinator: ObservableObject {
             }
         }
 
-        // Dynamic Island / HeyClicky Notch Hover-to-Peek Detection (zero polling!)
-        if settings.enableNotchHoverPeek && !isSelectingRegion {
+        // Dynamic Island Notch Hover-Open & Auto-Hide-On-Leave (single hardware-coordinate source of truth = zero flicker!)
+        if !isSelectingRegion {
             if let screen = NSScreen.screens.first(where: { NSMouseInRect(loc, $0.frame, false) }) ?? NSScreen.main {
                 let hasNotch = screen.auxiliaryTopLeftArea != nil && screen.auxiliaryTopRightArea != nil
                 let inNotch = Self.isPointInNotchHotZone(
@@ -2115,15 +2089,19 @@ public final class KiteCoordinator: ObservableObject {
                     visibleFrame: screen.visibleFrame,
                     hasPhysicalNotch: hasNotch
                 )
-                let overPeekPanel = (notchPresentation == .peeking) && (hudScreenRectProvider?()?.contains(loc) ?? false)
-                isCursorInNotchZone = inNotch || overPeekPanel
+                let overOpenPanel: Bool = {
+                    guard notchPresentation != .hidden, let rect = hudScreenRectProvider?() else { return false }
+                    // Generous 12pt edge cushion prevents flicker when grazing the glass border
+                    return rect.insetBy(dx: -12, dy: -12).contains(loc)
+                }()
+                isCursorInNotchZone = inNotch || overOpenPanel
 
-                if inNotch && notchPresentation == .hidden {
+                if settings.enableNotchHoverPeek && inNotch && notchPresentation == .hidden {
                     notchHoverLeaveTask?.cancel()
                     notchHoverLeaveTask = nil
                     if notchHoverEnterTask == nil {
                         notchHoverEnterTask = Task { [weak self] in
-                            try? await Task.sleep(nanoseconds: 90_000_000)
+                            try? await Task.sleep(nanoseconds: 85_000_000)
                             guard !Task.isCancelled, let self else { return }
                             self.notchHoverEnterTask = nil
                             if self.isCursorInNotchZone && self.notchPresentation == .hidden {
@@ -2137,8 +2115,9 @@ public final class KiteCoordinator: ObservableObject {
                 } else {
                     notchHoverEnterTask?.cancel()
                     notchHoverEnterTask = nil
-                    if notchPresentation == .peeking {
-                        isHUDHovered = false
+                    // Ignore stray mouse events during the first 220ms right after opening/activating
+                    let settled = Date().timeIntervalSince(notchOpenedAt) >= 0.22
+                    if settled && settings.autoHideOnHoverLeave && notchPresentation != .hidden && !isNotchPinned {
                         schedulePeekRetract()
                     }
                 }

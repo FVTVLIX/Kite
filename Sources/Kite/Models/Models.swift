@@ -210,9 +210,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var showCursorSpeechBubble: Bool = true
     public var summonHUDNearCursor: Bool = false
     public var enableNotchHoverPeek: Bool = true
+    public var autoHideOnHoverLeave: Bool = true
     public var enableCursorShakeSummon: Bool = false
     public var speakResponsesAloud: Bool = false
-    public var hudAutoHideSeconds: Double = 12.0
+    public var hudAutoHideSeconds: Double = 0.0
     public var bubbleAutoHideSeconds: Double = 6.0
     public var starSize: Double = 24.0
     public var bubbleColorSpeed: Double = 1.0
@@ -256,6 +257,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         showCursorSpeechBubble = try c.decodeIfPresent(Bool.self, forKey: .showCursorSpeechBubble) ?? defaults.showCursorSpeechBubble
         summonHUDNearCursor = try c.decodeIfPresent(Bool.self, forKey: .summonHUDNearCursor) ?? defaults.summonHUDNearCursor
         enableNotchHoverPeek = try c.decodeIfPresent(Bool.self, forKey: .enableNotchHoverPeek) ?? defaults.enableNotchHoverPeek
+        autoHideOnHoverLeave = try c.decodeIfPresent(Bool.self, forKey: .autoHideOnHoverLeave) ?? defaults.autoHideOnHoverLeave
         enableCursorShakeSummon = try c.decodeIfPresent(Bool.self, forKey: .enableCursorShakeSummon) ?? defaults.enableCursorShakeSummon
         speakResponsesAloud = try c.decodeIfPresent(Bool.self, forKey: .speakResponsesAloud) ?? defaults.speakResponsesAloud
         hudAutoHideSeconds = try c.decodeIfPresent(Double.self, forKey: .hudAutoHideSeconds) ?? defaults.hudAutoHideSeconds

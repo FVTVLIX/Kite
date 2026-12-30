@@ -277,7 +277,7 @@ final class KiteTests: XCTestCase {
         XCTAssertFalse(decoded.showFloatingLauncherButton)
         XCTAssertTrue(decoded.followCursorWhenActive)
         XCTAssertTrue(decoded.showCursorSpeechBubble)
-        XCTAssertEqual(decoded.hudAutoHideSeconds, 12.0)
+        XCTAssertTrue(decoded.autoHideOnHoverLeave)
         XCTAssertEqual(decoded.bubbleAutoHideSeconds, 6.0)
     }
 

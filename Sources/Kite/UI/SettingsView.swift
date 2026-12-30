@@ -246,7 +246,8 @@ public struct SettingsView: View {
                 }
                 Toggle("Star follows cursor", isOn: $coordinator.settings.followCursorWhenActive)
                 Toggle("Show streaming cursor bubble", isOn: $coordinator.settings.showCursorSpeechBubble)
-                Toggle("Hover into top notch to peek Kite", isOn: $coordinator.settings.enableNotchHoverPeek)
+                Toggle("Hover into top notch to open Kite", isOn: $coordinator.settings.enableNotchHoverPeek)
+                Toggle("Auto-hide notch when cursor leaves", isOn: $coordinator.settings.autoHideOnHoverLeave)
                 Toggle("Wiggle cursor to summon notch bar", isOn: $coordinator.settings.enableCursorShakeSummon)
                 Toggle("Speak replies aloud", isOn: $coordinator.settings.speakResponsesAloud)
             }
@@ -297,13 +298,6 @@ public struct SettingsView: View {
                             .frame(width: 34, alignment: .trailing)
                     }
                 }
-
-                Stepper(
-                    "Auto-hide notch bar after \(Int(coordinator.settings.hudAutoHideSeconds))s idle",
-                    value: $coordinator.settings.hudAutoHideSeconds,
-                    in: 5...60,
-                    step: 1
-                )
 
                 Stepper(
                     "Auto-hide cursor bubble after \(Int(coordinator.settings.bubbleAutoHideSeconds))s",
