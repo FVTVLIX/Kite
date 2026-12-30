@@ -272,6 +272,7 @@ public struct SettingsView: View {
                         Text(anim.rawValue).tag(anim)
                     }
                 }
+                Toggle("Trackpad haptic feedback on notch", isOn: $coordinator.settings.enableNotchHaptics)
             }
 
             Section("Appearance & Auto-Hide") {

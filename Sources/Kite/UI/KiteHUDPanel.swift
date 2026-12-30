@@ -1,21 +1,21 @@
 import SwiftUI
 import AppKit
 
-/// Native macOS 26 Liquid Glass Dynamic Island Conversation Window:
-/// - True Apple Liquid Glass refraction (`.glassEffect` + `GlassEffectContainer` on macOS 26,
-///   with luminous optical frosted fallback on macOS 15).
-/// - Clean, bouncy Dynamic Island spring expand & tuck directly out of the physical MacBook notch.
-/// - Rich on-notch controls: live Mode switcher, Pin Open toggle, Screen Area capture, and an inline
-///   Liquid Glass Notch Studio drawer to customize glass material, tint, size, bounce feel, model, & toggles live!
+/// Authentic Hardware-Merged macOS Liquid Glass Notch App:
+/// - Sculpted `NotchIslandShape` with genuine concave top shoulders ("ears") that flow seamlessly
+///   out of the physical MacBook Pro/Air camera bezel.
+/// - Left & Right **Notch Wings** flanking the exact hardware camera cutout (`notchCutoutWidth`)
+///   for native `Chat` · `Media` · `Style` tabs on the left and `Area` · `Pin` · `Tuck` on the right.
+/// - True macOS 26 Liquid Glass refraction (`.glassEffect`) + Force Touch haptics + bouncy spring physics.
 public struct KiteHUDView: View {
     @ObservedObject public var coordinator: KiteCoordinator
     @ObservedObject public var notchMetrics: NotchWindowMetrics
     public var onOpenSettings: () -> Void
 
-    @State private var showCustomizeDrawer = false
     @State private var showActivityDrawer = false
     @State private var isHoveringHUD = false
     @FocusState private var isPromptFocused: Bool
+    @Namespace private var tabSelectionNamespace
 
     public init(
         coordinator: KiteCoordinator,
@@ -27,37 +27,52 @@ public struct KiteHUDView: View {
         self.onOpenSettings = onOpenSettings
     }
 
-    /// Adaptive conversation height factoring in notch size preset, messages, and inline studio/control drawers.
+    /// Adaptive island height across `Chat`, `Media`, and `Style` tabs.
     public static func adaptiveChatHeight(
         messages: [KiteChatMessage],
         hasInlineControlCards: Bool,
         sizePreset: NotchSizePreset = .standard,
-        showCustomizeDrawer: Bool = false
+        showCustomizeDrawer: Bool = false,
+        selectedTab: NotchTab = .chat
     ) -> CGFloat {
-        let customizeExtra: CGFloat = showCustomizeDrawer ? 248 : 0
-        if messages.isEmpty {
+        switch selectedTab {
+        case .media:
+            return 274
+        case .studio:
+            return 348
+        case .chat:
             let extraControls: CGFloat = hasInlineControlCards ? 56 : 0
-            return min(sizePreset.maxChatHeight + 80, 276 + extraControls + customizeExtra)
+            if messages.isEmpty {
+                return min(sizePreset.maxChatHeight, 268 + extraControls)
+            }
+            let msgCount = messages.count
+            let slideCount = messages.reduce(0) { $0 + $1.tourStops.count + $1.walkthroughSteps.count }
+            let textChars = messages.reduce(0) { $0 + $1.text.count }
+            let estimated = CGFloat(210 + msgCount * 48 + slideCount * 52 + min(140, textChars / 9))
+            return min(sizePreset.maxChatHeight, max(300, estimated + extraControls))
         }
-        let msgCount = messages.count
-        let slideCount = messages.reduce(0) { $0 + $1.tourStops.count + $1.walkthroughSteps.count }
-        let textChars = messages.reduce(0) { $0 + $1.text.count }
-        let estimated = CGFloat(210 + msgCount * 48 + slideCount * 52 + min(140, textChars / 9))
-        let extraControls: CGFloat = hasInlineControlCards ? 54 : 0
-        return min(sizePreset.maxChatHeight + (showCustomizeDrawer ? 90 : 0), max(306, estimated + extraControls + customizeExtra))
     }
 
-    private var adaptiveChatHeight: CGFloat {
+    private var adaptiveBodyHeight: CGFloat {
         Self.adaptiveChatHeight(
             messages: coordinator.chatMessages,
             hasInlineControlCards: hasInlineControlCards,
             sizePreset: coordinator.settings.notchSize,
-            showCustomizeDrawer: showCustomizeDrawer
+            selectedTab: coordinator.selectedNotchTab
         )
+    }
+
+    private var earRadius: CGFloat {
+        notchMetrics.hasPhysicalNotch ? 16 : 0
     }
 
     private var cardWidth: CGFloat {
         coordinator.settings.notchSize.cardWidth
+    }
+
+    /// Total outer shape width including the two concave hardware ears on notched MacBooks.
+    private var totalIslandWidth: CGFloat {
+        cardWidth + earRadius * 2
     }
 
     private var isShown: Bool {
@@ -95,12 +110,12 @@ public struct KiteHUDView: View {
             return coordinator.settings.notchTint == .adaptive ? nil : accentColor.opacity(0.10)
         case .liquidGlass:
             return coordinator.settings.notchTint == .adaptive
-                ? Color(red: 0.08, green: 0.09, blue: 0.14).opacity(0.18)
-                : accentColor.opacity(0.16)
+                ? Color(red: 0.07, green: 0.08, blue: 0.13).opacity(0.22)
+                : accentColor.opacity(0.18)
         case .obsidian:
             return coordinator.settings.notchTint == .adaptive
-                ? Color(red: 0.03, green: 0.04, blue: 0.07).opacity(0.56)
-                : accentColor.opacity(0.24)
+                ? Color(red: 0.02, green: 0.03, blue: 0.06).opacity(0.62)
+                : accentColor.opacity(0.26)
         case .aurora:
             return accentColor.opacity(0.22)
         }
@@ -110,7 +125,7 @@ public struct KiteHUDView: View {
         let topInset = notchMetrics.hasPhysicalNotch ? notchMetrics.notchHeight : 0
 
         VStack(spacing: 0) {
-            liquidGlassIsland(topNotchInset: topInset)
+            hardwareNotchIsland(topNotchInset: topInset)
                 .scaleEffect(
                     x: isShown ? 1.0 : 0.42,
                     y: isShown ? 1.0 : 0.14,
@@ -118,7 +133,7 @@ public struct KiteHUDView: View {
                 )
                 .offset(y: isShown ? 0 : -12)
                 .opacity(isShown ? 1.0 : 0.0)
-                .blur(radius: isShown ? 0 : 3.0)
+                .blur(radius: isShown ? 0 : 2.8)
                 .animation(islandAnimation, value: isShown)
                 .onHover { hovering in
                     isHoveringHUD = hovering
@@ -128,9 +143,9 @@ public struct KiteHUDView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, .dark)
-        .animation(.spring(response: 0.36, dampingFraction: 0.78), value: adaptiveChatHeight)
+        .animation(.spring(response: 0.36, dampingFraction: 0.78), value: adaptiveBodyHeight)
         .animation(.spring(response: 0.36, dampingFraction: 0.78), value: cardWidth)
-        .animation(.spring(response: 0.32, dampingFraction: 0.78), value: showCustomizeDrawer)
+        .animation(.spring(response: 0.32, dampingFraction: 0.78), value: coordinator.selectedNotchTab)
         .animation(.spring(response: 0.24, dampingFraction: 0.80), value: hasPromptText)
         .animation(.spring(response: 0.30, dampingFraction: 0.82), value: coordinator.chatMessages.count)
         .animation(.easeOut(duration: 0.18), value: coordinator.pendingConfirmation != nil)
@@ -138,182 +153,635 @@ public struct KiteHUDView: View {
         .animation(.easeOut(duration: 0.18), value: coordinator.isGuidedTourActive)
         .animation(.easeOut(duration: 0.18), value: coordinator.activeWalkthroughSteps.count)
         .onAppear {
-            if coordinator.notchPresentation == .expanded {
+            if coordinator.notchPresentation == .expanded && coordinator.selectedNotchTab == .chat {
                 isPromptFocused = true
                 coordinator.noteHUDInteraction()
             }
         }
         .onChange(of: coordinator.notchPresentation) { _, newValue in
-            if newValue == .expanded {
+            if newValue == .expanded && coordinator.selectedNotchTab == .chat {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     isPromptFocused = true
                 }
             } else if newValue == .hidden {
                 isPromptFocused = false
-                showCustomizeDrawer = false
             }
         }
         .onChange(of: isBusy) { wasBusy, nowBusy in
-            if wasBusy && !nowBusy && coordinator.notchPresentation == .expanded {
+            if wasBusy && !nowBusy && coordinator.notchPresentation == .expanded && coordinator.selectedNotchTab == .chat {
                 isPromptFocused = true
             }
         }
     }
 
-    // MARK: - Main Liquid Glass Dynamic Island Shell
+    // MARK: - Sculpted Hardware-Merged Liquid Glass Notch Island
 
-    private func liquidGlassIsland(topNotchInset: CGFloat) -> some View {
+    private func hardwareNotchIsland(topNotchInset: CGFloat) -> some View {
         let isMergedNotch = topNotchInset > 0
-        let windowShape = UnevenRoundedRectangle(
-            cornerRadii: .init(
-                topLeading: isMergedNotch ? 0 : 28,
-                bottomLeading: 30,
-                bottomTrailing: 30,
-                topTrailing: isMergedNotch ? 0 : 28
-            ),
-            style: .continuous
+        let islandShape = NotchIslandShape(
+            topEarRadius: isMergedNotch ? earRadius : 0,
+            topCornerRadius: isMergedNotch ? 0 : 28,
+            bottomCornerRadius: 30
         )
+        let wingBandHeight: CGFloat = isMergedNotch ? max(36, topNotchInset) : 40
 
         return VStack(spacing: 0) {
-                // Seamless sculpted top bridge behind the physical MacBook notch
-                if topNotchInset > 0 {
-                    Color.clear.frame(height: topNotchInset)
+            // A. Hardware Notch Wing Bar (Left Wing = Tabs | Center = Physical Camera Cutout | Right Wing = Quick Orbs)
+            notchWingBar(
+                isMergedNotch: isMergedNotch,
+                wingHeight: wingBandHeight
+            )
+            .opacity(isShown ? 1.0 : 0.0)
+            .animation(.easeOut(duration: 0.20).delay(isShown ? 0.04 : 0), value: isShown)
+
+            // B. Active Notch Tab Surface (Chat / Media / Style)
+            Group {
+                switch coordinator.selectedNotchTab {
+                case .chat:
+                    chatTabSurface
+                        .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+                case .media:
+                    mediaTabSurface
+                        .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+                case .studio:
+                    styleStudioTabSurface
+                        .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
                 }
-
-                // A. Interactive Liquid Glass Control Header
-                liquidHeaderBar
-                    .opacity(isShown ? 1.0 : 0.0)
-                    .offset(y: isShown ? 0 : -4)
-                    .animation(.easeOut(duration: 0.22).delay(isShown ? 0.04 : 0), value: isShown)
-
-                // B. Collapsible On-Notch Live Customization Studio Drawer
-                if showCustomizeDrawer {
-                    notchCustomizeDrawer
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 8)
-                        .transition(
-                            .asymmetric(
-                                insertion: .scale(scale: 0.94, anchor: .top).combined(with: .opacity),
-                                removal: .scale(scale: 0.96, anchor: .top).combined(with: .opacity)
-                            )
-                        )
-                }
-
-                // C. Scrollable Conversation Feed (or Luminous Liquid Glass Empty Hero)
-                Group {
-                    if coordinator.chatMessages.isEmpty && !shouldShowTypingIndicator {
-                        emptyLiquidHeroArea
-                    } else {
-                        ScrollViewReader { proxy in
-                            ScrollView(.vertical, showsIndicators: false) {
-                                LazyVStack(alignment: .leading, spacing: 12) {
-                                    ForEach(Array(coordinator.chatMessages.enumerated()), id: \.element.id) { idx, msg in
-                                        let isLatestAssistant = msg.role == .assistant && idx == coordinator.chatMessages.count - 1
-                                        iOSChatBubbleRow(msg, isLatestAssistant: isLatestAssistant)
-                                            .id(msg.id)
-                                            .transition(
-                                                .asymmetric(
-                                                    insertion: .scale(scale: 0.92, anchor: msg.role == .user ? .bottomTrailing : .bottomLeading)
-                                                        .combined(with: .opacity),
-                                                    removal: .opacity
-                                                )
-                                            )
-                                    }
-
-                                    if shouldShowTypingIndicator {
-                                        iOSTypingIndicatorBubble()
-                                            .id("kite-typing-indicator")
-                                            .transition(.scale(scale: 0.85, anchor: .bottomLeading).combined(with: .opacity))
-                                    }
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.top, 8)
-                                .padding(.bottom, 14)
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .mask(
-                                VStack(spacing: 0) {
-                                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                                        .frame(height: 10)
-                                    Color.black
-                                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                                        .frame(height: 12)
-                                }
-                            )
-                            .onChange(of: coordinator.chatMessages.count) { _, _ in
-                                scrollToBottom(proxy)
-                            }
-                            .onChange(of: coordinator.chatMessages.last?.text) { _, _ in
-                                scrollToBottom(proxy)
-                            }
-                            .onChange(of: shouldShowTypingIndicator) { _, _ in
-                                scrollToBottom(proxy)
-                            }
-                        }
-                    }
-                }
-                .opacity(isShown ? 1.0 : 0.0)
-                .offset(y: isShown ? 0 : 6)
-                .animation(.spring(response: 0.36, dampingFraction: 0.82).delay(isShown ? 0.05 : 0), value: isShown)
-
-                // D. Inline Active Task Controls (Tour, Automation, Walkthrough, Safety, Error)
-                if hasInlineControlCards {
-                    VStack(spacing: 6) {
-                        if case .error(let msg) = coordinator.state {
-                            errorBanner(msg)
-                        }
-                        if let confirmation = coordinator.pendingConfirmation {
-                            safetyConfirmationCard(confirmation)
-                        }
-                        if coordinator.isAutomationRunning {
-                            automationControlCard
-                        }
-                        if coordinator.isGuidedTourActive {
-                            guidedTourControlCard
-                        }
-                        if !coordinator.activeWalkthroughSteps.isEmpty {
-                            walkthroughNavigatorCard
-                        }
-                        if showActivityDrawer {
-                            activityDrawerCard
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 8)
-                }
-
-                // E. Floating Liquid Glass Composer Dock
-                liquidGlassComposerDock
-                    .opacity(isShown ? 1.0 : 0.0)
-                    .offset(y: isShown ? 0 : 8)
-                    .animation(.spring(response: 0.38, dampingFraction: 0.78).delay(isShown ? 0.06 : 0), value: isShown)
             }
-            .frame(width: cardWidth, height: adaptiveChatHeight + topNotchInset)
-            .background(
-                ZStack {
-                    LiquidGlassBackdropView(
-                        style: coordinator.settings.notchGlassStyle,
-                        tint: glassTintColor,
-                        shape: windowShape
-                    )
-                    liquidOpticalUnderlay(shape: windowShape, isMergedNotch: isMergedNotch, topNotchInset: topNotchInset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .opacity(isShown ? 1.0 : 0.0)
+            .offset(y: isShown ? 0 : 6)
+            .animation(.spring(response: 0.36, dampingFraction: 0.80).delay(isShown ? 0.05 : 0), value: isShown)
+
+            // C. Subtle Native Notch Tuck Handle Pill
+            notchBottomGrabHandle
+                .opacity(isShown ? 1.0 : 0.0)
+        }
+        .padding(.horizontal, earRadius)
+        .frame(width: totalIslandWidth, height: adaptiveBodyHeight + wingBandHeight)
+        .background(
+            ZStack {
+                LiquidGlassBackdropView(
+                    style: coordinator.settings.notchGlassStyle,
+                    tint: glassTintColor,
+                    shape: islandShape
+                )
+                liquidOpticalUnderlay(shape: islandShape, isMergedNotch: isMergedNotch, wingHeight: wingBandHeight)
+            }
+        )
+        .overlay(
+            liquidSpecularRimOverlay(shape: islandShape)
+        )
+        .clipShape(islandShape)
+        .shadow(color: .black.opacity(0.36), radius: 28, x: 0, y: 16)
+        .shadow(color: accentColor.opacity(isActivelyEngaged ? 0.28 : 0.08), radius: 22, x: 0, y: 6)
+        .padding(.top, isMergedNotch ? 0 : 4)
+    }
+
+    // MARK: - A. Left & Right Hardware Notch Wings (Flanking the Physical Camera Cutout!)
+
+    private func notchWingBar(isMergedNotch: Bool, wingHeight: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            // LEFT WING: Native Notch Tab Pills (Chat · Media · Style)
+            HStack(spacing: 4) {
+                ForEach(NotchTab.allCases) { tab in
+                    let isSelected = coordinator.selectedNotchTab == tab
+                    Button {
+                        coordinator.selectNotchTab(tab)
+                    } label: {
+                        HStack(spacing: 4.5) {
+                            Image(systemName: tab.systemImage)
+                                .font(.system(size: 10.5, weight: .semibold))
+                            if isSelected {
+                                Text(tab.rawValue)
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .foregroundStyle(isSelected ? .white : .white.opacity(0.62))
+                        .padding(.horizontal, isSelected ? 10 : 7.5)
+                        .padding(.vertical, 5)
+                        .background {
+                            if isSelected {
+                                Capsule(style: .continuous)
+                                    .fill(Color.white.opacity(0.16))
+                                    .overlay(
+                                        Capsule(style: .continuous)
+                                            .strokeBorder(Color.white.opacity(0.30), lineWidth: 0.7)
+                                    )
+                                    .matchedGeometryEffect(id: "notch-tab-pill", in: tabSelectionNamespace)
+                            }
+                        }
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(tab.rawValue)
                 }
-            )
-            .overlay(
-                liquidSpecularRimOverlay(shape: windowShape)
-            )
-            .clipShape(windowShape)
-            .shadow(color: .black.opacity(0.32), radius: 26, x: 0, y: 16)
-            .shadow(color: accentColor.opacity(isActivelyEngaged ? 0.28 : 0.10), radius: 22, x: 0, y: 6)
-            .padding(.top, isMergedNotch ? 0 : 4)
+            }
+            .padding(.leading, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // CENTER: Exact Physical MacBook Camera Cutout Clearance (never occluded by webcam!)
+            if isMergedNotch {
+                Color.clear
+                    .frame(width: notchMetrics.notchCutoutWidth, height: wingHeight)
+            } else {
+                Spacer(minLength: 8)
+            }
+
+            // RIGHT WING: Native Hardware Quick Orbs (Area · Pin · Tuck)
+            HStack(spacing: 5) {
+                Button {
+                    coordinator.performNotchHaptic(.alignment)
+                    coordinator.beginRegionSelect()
+                } label: {
+                    Image(systemName: coordinator.selectedRegion != nil ? "viewfinder.circle.fill" : "viewfinder")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(coordinator.selectedRegion != nil ? accentColor : .white.opacity(0.84))
+                }
+                .buttonStyle(LiquidGlassOrbButtonStyle(
+                    size: 25,
+                    tint: coordinator.selectedRegion != nil ? accentColor.opacity(0.28) : nil
+                ))
+                .help("Select Screen Area (⌥S)")
+
+                Button {
+                    coordinator.toggleNotchPinned()
+                } label: {
+                    Image(systemName: coordinator.isNotchPinned ? "pin.fill" : "pin")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(coordinator.isNotchPinned ? .white : .white.opacity(0.80))
+                        .rotationEffect(.degrees(coordinator.isNotchPinned ? 0 : 35))
+                }
+                .buttonStyle(LiquidGlassOrbButtonStyle(
+                    size: 25,
+                    tint: coordinator.isNotchPinned ? accentColor.opacity(0.55) : nil
+                ))
+                .help(coordinator.isNotchPinned ? "Unpin Notch" : "Pin Notch Open")
+
+                Button {
+                    coordinator.performNotchHaptic(.alignment)
+                    coordinator.isNotchPinned = false
+                    coordinator.dismiss()
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.80))
+                }
+                .buttonStyle(LiquidGlassOrbButtonStyle(size: 25))
+                .help("Tuck into Notch (Esc / ⌥Space)")
+            }
+            .padding(.trailing, 12)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .frame(height: wingHeight)
+    }
+
+    // MARK: - TAB 1: Chat Surface (Mode Sub-Bar + iOS Messages + Floating Glass Composer)
+
+    private var chatTabSurface: some View {
+        VStack(spacing: 0) {
+            // Sleek Context & Mode Strip directly beneath the hardware notch
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(KiteMode.allCases) { item in
+                        Button {
+                            coordinator.performNotchHaptic(.alignment)
+                            coordinator.noteHUDInteraction()
+                            coordinator.selectMode(item)
+                        } label: {
+                            if coordinator.mode == item {
+                                Label(item.rawValue, systemImage: "checkmark")
+                            } else {
+                                Label(item.rawValue, systemImage: item.systemImage)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5.5) {
+                        AnimatedGeminiSparkle(
+                            state: coordinator.state,
+                            audioLevel: max(coordinator.inputAudioLevel, coordinator.outputAudioLevel),
+                            size: 14
+                        )
+                        .frame(width: 16, height: 16)
+
+                        Text(coordinator.mode.rawValue)
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.60))
+                    }
+                    .padding(.horizontal, 9.5)
+                    .padding(.vertical, 4.5)
+                    .contentShape(Capsule())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .modifier(LiquidGlassPillModifier(tint: accentColor.opacity(0.16), interactive: true))
+                .help("Switch Kite Mode")
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 5.5, height: 5.5)
+                        .shadow(color: statusDotColor.opacity(0.85), radius: 3)
+                    Text(chatHeaderSubtitle)
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.86))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4.5)
+                .modifier(LiquidGlassPillModifier(tint: nil, interactive: false))
+
+                Spacer(minLength: 4)
+
+                if !coordinator.annotations.isEmpty {
+                    Button {
+                        coordinator.performNotchHaptic(.alignment)
+                        coordinator.clearAnnotations()
+                    } label: {
+                        Label("Clear", systemImage: "eraser")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    .buttonStyle(LiquidGlassPillActionButtonStyle())
+                }
+
+                if !coordinator.chatMessages.isEmpty {
+                    Button {
+                        coordinator.performNotchHaptic(.alignment)
+                        coordinator.noteHUDInteraction()
+                        coordinator.startNewChat()
+                    } label: {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.84))
+                    }
+                    .buttonStyle(LiquidGlassOrbButtonStyle(size: 25))
+                    .help("New Chat")
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 4)
+            .padding(.bottom, 6)
+
+            // Conversation Feed or Empty Prism Hero
+            if coordinator.chatMessages.isEmpty && !shouldShowTypingIndicator {
+                emptyLiquidHeroArea
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            ForEach(Array(coordinator.chatMessages.enumerated()), id: \.element.id) { idx, msg in
+                                let isLatestAssistant = msg.role == .assistant && idx == coordinator.chatMessages.count - 1
+                                iOSChatBubbleRow(msg, isLatestAssistant: isLatestAssistant)
+                                    .id(msg.id)
+                                    .transition(
+                                        .asymmetric(
+                                            insertion: .scale(scale: 0.92, anchor: msg.role == .user ? .bottomTrailing : .bottomLeading)
+                                                .combined(with: .opacity),
+                                            removal: .opacity
+                                        )
+                                    )
+                            }
+
+                            if shouldShowTypingIndicator {
+                                iOSTypingIndicatorBubble()
+                                    .id("kite-typing-indicator")
+                                    .transition(.scale(scale: 0.85, anchor: .bottomLeading).combined(with: .opacity))
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 6)
+                        .padding(.bottom, 12)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .mask(
+                        VStack(spacing: 0) {
+                            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 8)
+                            Color.black
+                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 10)
+                        }
+                    )
+                    .onChange(of: coordinator.chatMessages.count) { _, _ in
+                        scrollToBottom(proxy)
+                    }
+                    .onChange(of: coordinator.chatMessages.last?.text) { _, _ in
+                        scrollToBottom(proxy)
+                    }
+                    .onChange(of: shouldShowTypingIndicator) { _, _ in
+                        scrollToBottom(proxy)
+                    }
+                }
+            }
+
+            // Inline Active Controls
+            if hasInlineControlCards {
+                VStack(spacing: 6) {
+                    if case .error(let msg) = coordinator.state {
+                        errorBanner(msg)
+                    }
+                    if let confirmation = coordinator.pendingConfirmation {
+                        safetyConfirmationCard(confirmation)
+                    }
+                    if coordinator.isAutomationRunning {
+                        automationControlCard
+                    }
+                    if coordinator.isGuidedTourActive {
+                        guidedTourControlCard
+                    }
+                    if !coordinator.activeWalkthroughSteps.isEmpty {
+                        walkthroughNavigatorCard
+                    }
+                    if showActivityDrawer {
+                        activityDrawerCard
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 6)
+            }
+
+            // Floating Liquid Glass Composer Dock
+            liquidGlassComposerDock
+        }
+    }
+
+    // MARK: - TAB 2: Native macOS Notch Media & Quick Actions Surface
+
+    private var mediaTabSurface: some View {
+        NotchMediaTabView(
+            coordinator: coordinator,
+            mediaService: coordinator.mediaService,
+            accentColor: accentColor
+        )
+    }
+
+    // MARK: - TAB 3: Dedicated Liquid Glass & Notch Style Studio Surface
+
+    private var styleStudioTabSurface: some View {
+        VStack(alignment: .leading, spacing: 12) {
+                // Row 1: Glass Material + Tint Swatches
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text("LIQUID GLASS MATERIAL")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.58))
+                            .tracking(0.7)
+                        Spacer()
+                        HStack(spacing: 7) {
+                            ForEach(NotchTintPreset.allCases) { preset in
+                                let selected = coordinator.settings.notchTint == preset
+                                Button {
+                                    coordinator.performNotchHaptic(.alignment)
+                                    coordinator.noteHUDInteraction()
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                                        coordinator.settings.notchTint = preset
+                                    }
+                                } label: {
+                                    Circle()
+                                        .fill(tintSwatchColor(preset))
+                                        .frame(width: 15, height: 15)
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(Color.white, lineWidth: selected ? 2.0 : 0.6)
+                                                .opacity(selected ? 1.0 : 0.35)
+                                        )
+                                        .scaleEffect(selected ? 1.18 : 1.0)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Tint: \(preset.rawValue)")
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 7) {
+                        ForEach(NotchGlassStyle.allCases) { style in
+                            let selected = coordinator.settings.notchGlassStyle == style
+                            Button {
+                                coordinator.performNotchHaptic(.alignment)
+                                coordinator.noteHUDInteraction()
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                                    coordinator.settings.notchGlassStyle = style
+                                }
+                            } label: {
+                                VStack(spacing: 4) {
+                                    Image(systemName: style.systemImage)
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text(style.shortLabel)
+                                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                }
+                                .foregroundStyle(selected ? .white : .white.opacity(0.74))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(selected ? accentColor.opacity(0.48) : Color.white.opacity(0.08))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                .strokeBorder(Color.white.opacity(selected ? 0.44 : 0.14), lineWidth: 0.8)
+                                        )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                // Row 2: Size + Spring Feel
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("NOTCH WIDTH")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.58))
+                            .tracking(0.7)
+                        HStack(spacing: 5) {
+                            ForEach(NotchSizePreset.allCases) { size in
+                                let selected = coordinator.settings.notchSize == size
+                                Button {
+                                    coordinator.performNotchHaptic(.alignment)
+                                    coordinator.noteHUDInteraction()
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.74)) {
+                                        coordinator.settings.notchSize = size
+                                    }
+                                } label: {
+                                    Text(size.rawValue)
+                                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(selected ? .white : .white.opacity(0.74))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 6.5)
+                                        .background(
+                                            Capsule(style: .continuous)
+                                                .fill(selected ? accentColor.opacity(0.46) : Color.white.opacity(0.08))
+                                                .overlay(
+                                                    Capsule(style: .continuous)
+                                                        .strokeBorder(Color.white.opacity(selected ? 0.38 : 0.12), lineWidth: 0.7)
+                                                )
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("POP SPRING")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.58))
+                            .tracking(0.7)
+                        HStack(spacing: 5) {
+                            ForEach(NotchAnimationStyle.allCases) { anim in
+                                let selected = coordinator.settings.notchAnimationStyle == anim
+                                Button {
+                                    coordinator.performNotchHaptic(.alignment)
+                                    coordinator.noteHUDInteraction()
+                                    coordinator.settings.notchAnimationStyle = anim
+                                } label: {
+                                    Text(anim.rawValue)
+                                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(selected ? .white : .white.opacity(0.74))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 6.5)
+                                        .background(
+                                            Capsule(style: .continuous)
+                                                .fill(selected ? accentColor.opacity(0.46) : Color.white.opacity(0.08))
+                                                .overlay(
+                                                    Capsule(style: .continuous)
+                                                        .strokeBorder(Color.white.opacity(selected ? 0.38 : 0.12), lineWidth: 0.7)
+                                                )
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                // Row 3: Model Picker + Quick Feature Toggles
+                HStack(spacing: 7) {
+                    Menu {
+                        ForEach(AppSettings.suggestedActionModels, id: \.self) { model in
+                            Button {
+                                coordinator.performNotchHaptic(.alignment)
+                                coordinator.noteHUDInteraction()
+                                coordinator.settings.actionModel = model
+                            } label: {
+                                if coordinator.settings.actionModel == model {
+                                    Label(model, systemImage: "checkmark")
+                                } else {
+                                    Text(model)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "cpu")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(accentColor)
+                            Text(shortModelLabel(coordinator.settings.actionModel))
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.94))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.55))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6.5)
+                        .modifier(LiquidGlassPillModifier(tint: nil, interactive: true))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+
+                    quickOptionTogglePill(title: "Bubble", icon: "bubble.left.fill", isOn: $coordinator.settings.showCursorSpeechBubble)
+                    quickOptionTogglePill(title: "Voice", icon: "speaker.wave.2.fill", isOn: $coordinator.settings.speakResponsesAloud)
+                    quickOptionTogglePill(title: "Haptics", icon: "hand.tap.fill", isOn: $coordinator.settings.enableNotchHaptics)
+                }
+
+                // Row 4: Auto-Hide Delay + Full Settings
+                HStack(spacing: 7) {
+                    Text("AUTO-HIDE")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.58))
+                        .tracking(0.7)
+
+                    ForEach([(0.0, "Off"), (8.0, "8s"), (15.0, "15s"), (30.0, "30s")], id: \.0) { seconds, label in
+                        let isSelected = abs(coordinator.settings.hudAutoHideSeconds - seconds) < 1.0
+                        Button {
+                            coordinator.performNotchHaptic(.alignment)
+                            coordinator.noteHUDInteraction()
+                            coordinator.settings.hudAutoHideSeconds = seconds
+                        } label: {
+                            Text(label)
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(isSelected ? .white : .white.opacity(0.70))
+                                .padding(.horizontal, 9.5)
+                                .padding(.vertical, 4.5)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(isSelected ? accentColor.opacity(0.46) : Color.white.opacity(0.08))
+                                        .overlay(
+                                            Capsule(style: .continuous)
+                                                .strokeBorder(Color.white.opacity(isSelected ? 0.36 : 0.12), lineWidth: 0.7)
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        coordinator.performNotchHaptic(.alignment)
+                        onOpenSettings()
+                    } label: {
+                        Label("All Settings", systemImage: "gearshape.fill")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.90))
+                    }
+                    .buttonStyle(LiquidGlassPillActionButtonStyle())
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+    }
+
+    // MARK: - Bottom Subtle Notch Grab Handle (Click to Tuck!)
+
+    private var notchBottomGrabHandle: some View {
+        Button {
+            coordinator.performNotchHaptic(.alignment)
+            coordinator.isNotchPinned = false
+            coordinator.dismiss()
+        } label: {
+            Capsule(style: .continuous)
+                .fill(Color.white.opacity(0.26))
+                .frame(width: 38, height: 3.5)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Tuck into Notch")
     }
 
     // MARK: - Optical Liquid Glass Underlay & Specular Refraction Rim
 
     private func liquidOpticalUnderlay(
-        shape: UnevenRoundedRectangle,
+        shape: NotchIslandShape,
         isMergedNotch: Bool,
-        topNotchInset: CGFloat
+        wingHeight: CGFloat
     ) -> some View {
         ZStack(alignment: .top) {
             // Subtle optical aurora prism sheen when Aurora style or actively thinking
@@ -321,7 +789,7 @@ public struct KiteHUDView: View {
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isShown)) { timeline in
                     let t = timeline.date.timeIntervalSinceReferenceDate
                     let dx = 0.5 + 0.22 * sin(t * 0.55)
-                    let dy = 0.16 + 0.08 * cos(t * 0.42)
+                    let dy = 0.18 + 0.08 * cos(t * 0.42)
                     ZStack {
                         RadialGradient(
                             colors: [
@@ -345,17 +813,15 @@ public struct KiteHUDView: View {
                     }
                 }
             } else if coordinator.settings.notchGlassStyle == .obsidian {
-                // Deep obsidian smoked tint without killing behind-window refraction
                 LinearGradient(
                     colors: [
-                        Color(red: 0.03, green: 0.04, blue: 0.07).opacity(0.46),
-                        Color(red: 0.05, green: 0.06, blue: 0.10).opacity(0.36)
+                        Color(red: 0.02, green: 0.03, blue: 0.06).opacity(0.54),
+                        Color(red: 0.04, green: 0.05, blue: 0.09).opacity(0.42)
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
             } else if coordinator.settings.notchGlassStyle == .liquidGlass {
-                // Whisper-light contrast scrim so white text remains razor-sharp over bright apps while staying genuinely glassy
                 LinearGradient(
                     colors: [
                         Color.black.opacity(0.24),
@@ -366,7 +832,6 @@ public struct KiteHUDView: View {
                     endPoint: .bottom
                 )
             } else {
-                // Liquid Clear: ultra-clean minimal radial legibility whisper
                 LinearGradient(
                     colors: [
                         Color.black.opacity(0.14),
@@ -378,446 +843,53 @@ public struct KiteHUDView: View {
                 )
             }
 
-            // Sculpted matte-black camera housing bridge so the island flows organically out of the MacBook notch
-            if isMergedNotch && topNotchInset > 0 {
+            // Sculpted jet-black top bezel fade that merges the physical MacBook hardware notch invisibly into the Liquid Glass
+            if isMergedNotch {
                 LinearGradient(
-                    colors: [Color.black.opacity(0.95), Color.black.opacity(0.55), Color.clear],
+                    stops: [
+                        .init(color: Color.black.opacity(0.96), location: 0.00),
+                        .init(color: Color.black.opacity(0.82), location: 0.55),
+                        .init(color: Color.clear, location: 1.00)
+                    ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: topNotchInset + 12)
+                .frame(height: wingHeight + 16)
             }
         }
         .clipShape(shape)
     }
 
-    private func liquidSpecularRimOverlay(shape: UnevenRoundedRectangle) -> some View {
+    private func liquidSpecularRimOverlay(shape: NotchIslandShape) -> some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isShown || (!isActivelyEngaged && coordinator.settings.notchGlassStyle != .aurora))) { timeline in
             let angle = (timeline.date.timeIntervalSinceReferenceDate * 24.0).truncatingRemainder(dividingBy: 360)
             let flow = GoogleGeminiPalette.angularGradient(angleDegrees: angle)
             ZStack {
-                // Crisp liquid-glass refractive edge highlight (bright top-left specular catchlight)
                 shape.strokeBorder(
                     LinearGradient(
                         stops: [
-                            .init(color: Color.white.opacity(0.42), location: 0.00),
-                            .init(color: Color.white.opacity(0.14), location: 0.28),
+                            .init(color: Color.white.opacity(0.36), location: 0.00),
+                            .init(color: Color.white.opacity(0.14), location: 0.30),
                             .init(color: Color.white.opacity(0.06), location: 0.65),
-                            .init(color: Color.white.opacity(0.24), location: 1.00)
+                            .init(color: Color.white.opacity(0.26), location: 1.00)
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
-                    lineWidth: 1.0
+                    lineWidth: 0.95
                 )
 
-                // Luminous 4-color Gemini refraction ribbon during Aurora mode or active thinking/listening
                 if isActivelyEngaged || coordinator.settings.notchGlassStyle == .aurora {
                     shape.strokeBorder(flow, lineWidth: isActivelyEngaged ? 1.5 : 1.0)
-                        .opacity(isActivelyEngaged ? 0.85 : 0.40)
+                        .opacity(isActivelyEngaged ? 0.85 : 0.42)
                 }
             }
         }
-    }
-
-    // MARK: - A. Interactive Liquid Glass Header Bar
-
-    private var liquidHeaderBar: some View {
-        HStack(spacing: 8) {
-            // Interactive Mode Switcher Glass Pill right on the notch!
-            Menu {
-                ForEach(KiteMode.allCases) { item in
-                    Button {
-                        coordinator.noteHUDInteraction()
-                        coordinator.selectMode(item)
-                    } label: {
-                        if coordinator.mode == item {
-                            Label(item.rawValue, systemImage: "checkmark")
-                        } else {
-                            Label(item.rawValue, systemImage: item.systemImage)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    AnimatedGeminiSparkle(
-                        state: coordinator.state,
-                        audioLevel: max(coordinator.inputAudioLevel, coordinator.outputAudioLevel),
-                        size: 15
-                    )
-                    .frame(width: 17, height: 17)
-
-                    Text(coordinator.mode.rawValue)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.60))
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5.5)
-                .contentShape(Capsule())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .modifier(LiquidGlassPillModifier(tint: accentColor.opacity(0.14), interactive: true))
-            .help("Switch Kite Mode")
-
-            // Live Context / Status Pill
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(statusDotColor)
-                    .frame(width: 6, height: 6)
-                    .shadow(color: statusDotColor.opacity(0.8), radius: 3)
-                Text(chatHeaderSubtitle)
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .modifier(LiquidGlassPillModifier(tint: nil, interactive: false))
-
-            Spacer(minLength: 4)
-
-            // On-Notch Quick Action Glass Orbs
-            HStack(spacing: 5) {
-                // Select Screen Region right from the notch
-                Button {
-                    coordinator.beginRegionSelect()
-                } label: {
-                    Image(systemName: coordinator.selectedRegion != nil ? "viewfinder.circle.fill" : "viewfinder")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(coordinator.selectedRegion != nil ? accentColor : .white.opacity(0.86))
-                }
-                .buttonStyle(LiquidGlassOrbButtonStyle(
-                    tint: coordinator.selectedRegion != nil ? accentColor.opacity(0.24) : nil
-                ))
-                .help("Select Screen Area (⌥S)")
-
-                // Pin / Keep Open Toggle right on the notch
-                Button {
-                    coordinator.toggleNotchPinned()
-                } label: {
-                    Image(systemName: coordinator.isNotchPinned ? "pin.fill" : "pin")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(coordinator.isNotchPinned ? .white : .white.opacity(0.82))
-                        .rotationEffect(.degrees(coordinator.isNotchPinned ? 0 : 35))
-                }
-                .buttonStyle(LiquidGlassOrbButtonStyle(
-                    tint: coordinator.isNotchPinned ? accentColor.opacity(0.45) : nil
-                ))
-                .help(coordinator.isNotchPinned ? "Unpin Notch" : "Pin Notch Open")
-
-                // Live Notch Customization Studio Toggle
-                Button {
-                    coordinator.noteHUDInteraction()
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.76)) {
-                        showCustomizeDrawer.toggle()
-                    }
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(showCustomizeDrawer ? .white : .white.opacity(0.84))
-                }
-                .buttonStyle(LiquidGlassOrbButtonStyle(
-                    tint: showCustomizeDrawer ? accentColor.opacity(0.45) : nil
-                ))
-                .help("Customize Notch Glass & Options")
-
-                if !coordinator.chatMessages.isEmpty {
-                    Button {
-                        coordinator.noteHUDInteraction()
-                        coordinator.startNewChat()
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.84))
-                    }
-                    .buttonStyle(LiquidGlassOrbButtonStyle())
-                    .help("New Chat")
-                }
-
-                Button {
-                    coordinator.isNotchPinned = false
-                    coordinator.dismiss()
-                } label: {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.82))
-                }
-                .buttonStyle(LiquidGlassOrbButtonStyle())
-                .help("Tuck into Notch (Esc / ⌥Space)")
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 11)
-        .padding(.bottom, 8)
-    }
-
-    // MARK: - B. Inline On-Notch Liquid Glass Customization Studio Drawer
-
-    private var notchCustomizeDrawer: some View {
-        let cardShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        return VStack(alignment: .leading, spacing: 11) {
-            // Row 1: Glass Material Selector
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text("GLASS MATERIAL")
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.54))
-                        .tracking(0.6)
-                    Spacer()
-                    // Tint color swatches right alongside material header
-                    HStack(spacing: 6) {
-                        ForEach(NotchTintPreset.allCases) { preset in
-                            let selected = coordinator.settings.notchTint == preset
-                            Button {
-                                coordinator.noteHUDInteraction()
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
-                                    coordinator.settings.notchTint = preset
-                                }
-                            } label: {
-                                Circle()
-                                    .fill(tintSwatchColor(preset))
-                                    .frame(width: 14, height: 14)
-                                    .overlay(
-                                        Circle()
-                                            .strokeBorder(Color.white, lineWidth: selected ? 1.8 : 0.6)
-                                            .opacity(selected ? 1.0 : 0.35)
-                                    )
-                                    .scaleEffect(selected ? 1.18 : 1.0)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Tint: \(preset.rawValue)")
-                        }
-                    }
-                }
-
-                HStack(spacing: 6) {
-                    ForEach(NotchGlassStyle.allCases) { style in
-                        let selected = coordinator.settings.notchGlassStyle == style
-                        Button {
-                            coordinator.noteHUDInteraction()
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
-                                coordinator.settings.notchGlassStyle = style
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: style.systemImage)
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text(style.shortLabel)
-                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            }
-                            .foregroundStyle(selected ? .white : .white.opacity(0.74))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6.5)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(selected ? accentColor.opacity(0.50) : Color.white.opacity(0.08))
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(Color.white.opacity(selected ? 0.40 : 0.12), lineWidth: 0.75)
-                                    )
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            // Row 2: Size + Bounce Physics
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("NOTCH SIZE")
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.54))
-                        .tracking(0.6)
-                    HStack(spacing: 4) {
-                        ForEach(NotchSizePreset.allCases) { size in
-                            let selected = coordinator.settings.notchSize == size
-                            Button {
-                                coordinator.noteHUDInteraction()
-                                withAnimation(.spring(response: 0.34, dampingFraction: 0.74)) {
-                                    coordinator.settings.notchSize = size
-                                }
-                            } label: {
-                                Text(size.rawValue)
-                                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(selected ? .white : .white.opacity(0.72))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 5.5)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(selected ? accentColor.opacity(0.46) : Color.white.opacity(0.08))
-                                            .overlay(
-                                                Capsule(style: .continuous)
-                                                    .strokeBorder(Color.white.opacity(selected ? 0.36 : 0.10), lineWidth: 0.7)
-                                            )
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("SPRING FEEL")
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.54))
-                        .tracking(0.6)
-                    HStack(spacing: 4) {
-                        ForEach(NotchAnimationStyle.allCases) { anim in
-                            let selected = coordinator.settings.notchAnimationStyle == anim
-                            Button {
-                                coordinator.noteHUDInteraction()
-                                coordinator.settings.notchAnimationStyle = anim
-                            } label: {
-                                Text(anim.rawValue)
-                                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(selected ? .white : .white.opacity(0.72))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 5.5)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(selected ? accentColor.opacity(0.46) : Color.white.opacity(0.08))
-                                            .overlay(
-                                                Capsule(style: .continuous)
-                                                    .strokeBorder(Color.white.opacity(selected ? 0.36 : 0.10), lineWidth: 0.7)
-                                            )
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-
-            // Row 3: Quick Model Picker + Feature Toggles
-            HStack(spacing: 6) {
-                Menu {
-                    ForEach(AppSettings.suggestedActionModels, id: \.self) { model in
-                        Button {
-                            coordinator.noteHUDInteraction()
-                            coordinator.settings.actionModel = model
-                        } label: {
-                            if coordinator.settings.actionModel == model {
-                                Label(model, systemImage: "checkmark")
-                            } else {
-                                Text(model)
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "cpu")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(accentColor)
-                        Text(shortModelLabel(coordinator.settings.actionModel))
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .lineLimit(1)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.55))
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Color.white.opacity(0.09))
-                            .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7))
-                    )
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-
-                quickOptionTogglePill(
-                    title: "Bubble",
-                    icon: "bubble.left.fill",
-                    isOn: $coordinator.settings.showCursorSpeechBubble
-                )
-
-                quickOptionTogglePill(
-                    title: "Voice",
-                    icon: "speaker.wave.2.fill",
-                    isOn: $coordinator.settings.speakResponsesAloud
-                )
-
-                Spacer(minLength: 2)
-
-                Button {
-                    showCustomizeDrawer = false
-                    onOpenSettings()
-                } label: {
-                    Image(systemName: "gearshape.fill")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.84))
-                        .frame(width: 28, height: 28)
-                        .background(
-                            Circle()
-                                .fill(Color.white.opacity(0.09))
-                                .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7))
-                        )
-                }
-                .buttonStyle(.plain)
-                .help("Open Full Settings…")
-            }
-
-            // Row 4: Auto-Hide Delay Picker
-            HStack(spacing: 6) {
-                Text("AUTO-HIDE")
-                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.54))
-                    .tracking(0.6)
-                Spacer()
-                ForEach([(0.0, "Off"), (8.0, "8s"), (15.0, "15s"), (30.0, "30s")], id: \.0) { seconds, label in
-                    let isSelected = abs(coordinator.settings.hudAutoHideSeconds - seconds) < 1.0
-                    Button {
-                        coordinator.noteHUDInteraction()
-                        coordinator.settings.hudAutoHideSeconds = seconds
-                    } label: {
-                        Text(label)
-                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(isSelected ? .white : .white.opacity(0.68))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(isSelected ? accentColor.opacity(0.45) : Color.white.opacity(0.07))
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(Color.white.opacity(isSelected ? 0.34 : 0.10), lineWidth: 0.7)
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .padding(12)
-        .background(
-            cardShape
-                .fill(Color.black.opacity(0.24))
-                .overlay(
-                    cardShape.strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.24), Color.white.opacity(0.07)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.8
-                    )
-                )
-        )
     }
 
     private func quickOptionTogglePill(title: String, icon: String, isOn: Binding<Bool>) -> some View {
         Button {
+            coordinator.performNotchHaptic(.alignment)
             coordinator.noteHUDInteraction()
             withAnimation(.spring(response: 0.24, dampingFraction: 0.75)) {
                 isOn.wrappedValue.toggle()
@@ -829,15 +901,15 @@ public struct KiteHUDView: View {
                 Text(title)
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
             }
-            .foregroundStyle(isOn.wrappedValue ? .white : .white.opacity(0.62))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
+            .foregroundStyle(isOn.wrappedValue ? .white : .white.opacity(0.64))
+            .padding(.horizontal, 9.5)
+            .padding(.vertical, 6.5)
             .background(
                 Capsule(style: .continuous)
-                    .fill(isOn.wrappedValue ? accentColor.opacity(0.42) : Color.white.opacity(0.07))
+                    .fill(isOn.wrappedValue ? accentColor.opacity(0.45) : Color.white.opacity(0.08))
                     .overlay(
                         Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(isOn.wrappedValue ? 0.36 : 0.10), lineWidth: 0.7)
+                            .strokeBorder(Color.white.opacity(isOn.wrappedValue ? 0.38 : 0.12), lineWidth: 0.7)
                     )
             )
         }
@@ -846,7 +918,7 @@ public struct KiteHUDView: View {
 
     private func tintSwatchColor(_ preset: NotchTintPreset) -> Color {
         switch preset {
-        case .adaptive: return Color.white.opacity(0.85)
+        case .adaptive: return Color.white.opacity(0.88)
         case .blue: return Color(red: 0.22, green: 0.58, blue: 1.0)
         case .purple: return Color(red: 0.65, green: 0.44, blue: 1.0)
         case .green: return Color(red: 0.22, green: 0.82, blue: 0.54)
@@ -861,14 +933,13 @@ public struct KiteHUDView: View {
             .replacingOccurrences(of: "-preview-10-2025", with: "")
     }
 
-    // MARK: - C. Luminous Liquid Glass Empty Hero
+    // MARK: - Luminous Liquid Glass Empty Hero
 
     private var emptyLiquidHeroArea: some View {
-        VStack(spacing: 12) {
-            Spacer(minLength: 8)
+        VStack(spacing: 10) {
+            Spacer(minLength: 4)
 
             ZStack {
-                // Soft ambient refraction bloom behind the glass prism orb
                 Circle()
                     .fill(
                         RadialGradient(
@@ -879,42 +950,41 @@ public struct KiteHUDView: View {
                             ],
                             center: .center,
                             startRadius: 2,
-                            endRadius: 42
+                            endRadius: 40
                         )
                     )
-                    .frame(width: 82, height: 82)
+                    .frame(width: 78, height: 78)
 
-                // Tactile floating Liquid Glass emblem orb
-                AnimatedGeminiSparkle(state: coordinator.state, audioLevel: 0, size: 24)
-                    .frame(width: 48, height: 48)
+                AnimatedGeminiSparkle(state: coordinator.state, audioLevel: 0, size: 23)
+                    .frame(width: 46, height: 46)
                     .modifier(LiquidGlassCircleModifier(tint: accentColor.opacity(0.12), interactive: false))
             }
 
-            VStack(spacing: 4) {
+            VStack(spacing: 3.5) {
                 Text(
                     coordinator.activeTargetAppName.isEmpty
                         ? "How can I help?"
                         : "Ready in \(coordinator.activeTargetAppName)"
                 )
-                .font(.system(size: 15.5, weight: .semibold, design: .rounded))
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
                 .lineLimit(1)
 
                 Text("Ask about your screen, run workflows, or press ⌥D to dictate")
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.62))
+                    .foregroundStyle(.white.opacity(0.64))
                     .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
                     .lineLimit(1)
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 22)
     }
 
-    // MARK: - E. Floating Liquid Glass Composer Dock
+    // MARK: - Floating Liquid Glass Composer Dock
 
     private var liquidGlassComposerDock: some View {
         HStack(spacing: 8) {
@@ -927,7 +997,10 @@ public struct KiteHUDView: View {
                     .font(.system(size: 13.5, weight: .regular))
                     .foregroundStyle(.white)
                     .focused($isPromptFocused)
-                    .onSubmit { coordinator.submitPrompt() }
+                    .onSubmit {
+                        coordinator.performNotchHaptic(.alignment)
+                        coordinator.submitPrompt()
+                    }
                     .onChange(of: coordinator.promptText) { _, _ in
                         coordinator.noteHUDInteraction()
                     }
@@ -943,14 +1016,14 @@ public struct KiteHUDView: View {
             .padding(.vertical, 5.5)
             .modifier(
                 LiquidGlassPillModifier(
-                    tint: isPromptFocused ? accentColor.opacity(0.16) : Color.black.opacity(0.12),
+                    tint: isPromptFocused ? accentColor.opacity(0.18) : Color.black.opacity(0.14),
                     interactive: true
                 )
             )
             .overlay(
                 Capsule(style: .continuous)
                     .strokeBorder(
-                        isPromptFocused ? accentColor.opacity(0.65) : Color.white.opacity(0.20),
+                        isPromptFocused ? accentColor.opacity(0.68) : Color.white.opacity(0.20),
                         lineWidth: isPromptFocused ? 1.1 : 0.7
                     )
             )
@@ -959,8 +1032,8 @@ public struct KiteHUDView: View {
             sendOrStopButton
         }
         .padding(.horizontal, 14)
-        .padding(.top, 6)
-        .padding(.bottom, 13)
+        .padding(.top, 5)
+        .padding(.bottom, 4)
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
@@ -1053,6 +1126,7 @@ public struct KiteHUDView: View {
 
                     if let rect = msg.highlightRect, msg.tourStops.isEmpty, msg.walkthroughSteps.isEmpty {
                         Button {
+                            coordinator.performNotchHaptic(.alignment)
                             coordinator.noteHUDInteraction()
                             coordinator.focusHighlight(rect: rect, label: msg.highlightLabel)
                         } label: {
@@ -1089,7 +1163,7 @@ public struct KiteHUDView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10.5)
                 .background(
-                    bubbleShape.fill(Color.black.opacity(0.22))
+                    bubbleShape.fill(Color.black.opacity(0.24))
                 )
                 .overlay(
                     bubbleShape.strokeBorder(
@@ -1114,6 +1188,7 @@ public struct KiteHUDView: View {
         let isActive = coordinator.activeHighlightedSlideID == stop.id
         let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         return Button {
+            coordinator.performNotchHaptic(.alignment)
             coordinator.noteHUDInteraction()
             coordinator.focusTourStop(stop)
         } label: {
@@ -1158,6 +1233,7 @@ public struct KiteHUDView: View {
         let isActive = !coordinator.activeWalkthroughSteps.isEmpty && coordinator.currentWalkthroughIndex == index
         let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         return Button {
+            coordinator.performNotchHaptic(.alignment)
             coordinator.noteHUDInteraction()
             coordinator.focusWalkthroughStep(at: index, in: allSteps)
         } label: {
@@ -1202,6 +1278,7 @@ public struct KiteHUDView: View {
         HStack(spacing: 6) {
             if !coordinator.activeTargetAppName.isEmpty {
                 Button {
+                    coordinator.performNotchHaptic(.alignment)
                     coordinator.insertLastResponseIntoActiveApp()
                 } label: {
                     Label("Insert", systemImage: "text.insert")
@@ -1212,6 +1289,7 @@ public struct KiteHUDView: View {
             }
 
             Button {
+                coordinator.performNotchHaptic(.alignment)
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
             } label: {
@@ -1222,6 +1300,7 @@ public struct KiteHUDView: View {
             .buttonStyle(LiquidGlassPillActionButtonStyle())
 
             Button {
+                coordinator.performNotchHaptic(.alignment)
                 coordinator.toggleSpeakCurrentResponse()
             } label: {
                 Image(systemName: coordinator.isSpeakingReply ? "speaker.wave.3.fill" : "speaker.wave.2")
@@ -1258,6 +1337,7 @@ public struct KiteHUDView: View {
     private var micButton: some View {
         let micActive = coordinator.mode == .liveVoice ? coordinator.isLiveSessionActive : coordinator.isDictating
         return Button {
+            coordinator.performNotchHaptic(.alignment)
             coordinator.noteHUDInteraction()
             if coordinator.mode == .liveVoice {
                 coordinator.toggleLiveSession()
@@ -1350,6 +1430,7 @@ public struct KiteHUDView: View {
     private var sendOrStopButton: some View {
         if isBusy {
             Button {
+                coordinator.performNotchHaptic(.generic)
                 coordinator.emergencyStop()
             } label: {
                 Image(systemName: "stop.fill")
@@ -1362,6 +1443,7 @@ public struct KiteHUDView: View {
             .help("Stop (⌥Esc)")
         } else {
             Button {
+                coordinator.performNotchHaptic(.alignment)
                 coordinator.submitPrompt()
             } label: {
                 Image(systemName: "arrow.up")
@@ -1773,10 +1855,332 @@ public struct KiteHUDView: View {
     }
 }
 
+// MARK: - Authentic Hardware-Merged Concave-Ear MacBook Notch Shape
+
+/// Draws the signature Apple hardware notch silhouette: smooth concave top shoulders ("ears")
+/// flaring seamlessly into the top screen bezel when `topEarRadius > 0`, paired with continuous
+/// rounded bottom corners. On flat external displays (`topEarRadius == 0`), draws a floating rounded island.
+public struct NotchIslandShape: InsettableShape {
+    public var topEarRadius: CGFloat
+    public var topCornerRadius: CGFloat
+    public var bottomCornerRadius: CGFloat
+    public var insetAmount: CGFloat = 0
+
+    public init(
+        topEarRadius: CGFloat = 16,
+        topCornerRadius: CGFloat = 0,
+        bottomCornerRadius: CGFloat = 30
+    ) {
+        self.topEarRadius = topEarRadius
+        self.topCornerRadius = topCornerRadius
+        self.bottomCornerRadius = bottomCornerRadius
+    }
+
+    public func inset(by amount: CGFloat) -> NotchIslandShape {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
+    }
+
+    public func path(in rect: CGRect) -> Path {
+        let r = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        guard r.width > 4, r.height > 4 else { return Path() }
+
+        if topEarRadius <= 0.5 {
+            return UnevenRoundedRectangle(
+                cornerRadii: .init(
+                    topLeading: max(0, topCornerRadius - insetAmount),
+                    bottomLeading: max(0, bottomCornerRadius - insetAmount),
+                    bottomTrailing: max(0, bottomCornerRadius - insetAmount),
+                    topTrailing: max(0, topCornerRadius - insetAmount)
+                ),
+                style: .continuous
+            ).path(in: r)
+        }
+
+        let ear = min(topEarRadius, r.width * 0.14, r.height * 0.25)
+        let bot = min(max(0, bottomCornerRadius - insetAmount), (r.width - ear * 2) * 0.45, r.height * 0.45)
+
+        let leftBodyX = r.minX + ear
+        let rightBodyX = r.maxX - ear
+
+        var path = Path()
+        // Start at top-left outer ear tip (flush with the MacBook display bezel)
+        path.move(to: CGPoint(x: r.minX, y: r.minY))
+        // Concave inward-sweeping left shoulder
+        path.addQuadCurve(
+            to: CGPoint(x: leftBodyX, y: r.minY + ear),
+            control: CGPoint(x: leftBodyX, y: r.minY)
+        )
+        // Left vertical edge down to bottom-left curve
+        path.addLine(to: CGPoint(x: leftBodyX, y: r.maxY - bot))
+        // Smooth bottom-left corner
+        path.addQuadCurve(
+            to: CGPoint(x: leftBodyX + bot, y: r.maxY),
+            control: CGPoint(x: leftBodyX, y: r.maxY)
+        )
+        // Bottom edge
+        path.addLine(to: CGPoint(x: rightBodyX - bot, y: r.maxY))
+        // Smooth bottom-right corner
+        path.addQuadCurve(
+            to: CGPoint(x: rightBodyX, y: r.maxY - bot),
+            control: CGPoint(x: rightBodyX, y: r.maxY)
+        )
+        // Right vertical edge up to concave right shoulder
+        path.addLine(to: CGPoint(x: rightBodyX, y: r.minY + ear))
+        // Concave outward-sweeping right shoulder back to top bezel
+        path.addQuadCurve(
+            to: CGPoint(x: r.maxX, y: r.minY),
+            control: CGPoint(x: rightBodyX, y: r.minY)
+        )
+        path.closeSubpath()
+        return path
+    }
+}
+
+// MARK: - Native Notch Media & Quick Workflows Tab
+
+private struct NotchMediaTabView: View {
+    @ObservedObject var coordinator: KiteCoordinator
+    @ObservedObject var mediaService: MediaNowPlayingService
+    let accentColor: Color
+
+    var body: some View {
+        VStack(spacing: 12) {
+            // Live Now Playing Glass Card
+            nowPlayingCard
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+
+            // Quick Native Actions + Saved Workflows
+            VStack(alignment: .leading, spacing: 7) {
+                Text("QUICK ACTIONS & WORKFLOWS")
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.56))
+                    .tracking(0.7)
+                    .padding(.horizontal, 16)
+
+                HStack(spacing: 8) {
+                    quickActionTile(title: "Dictate", subtitle: "⌥D", icon: "mic.fill", tint: GoogleGeminiPalette.red) {
+                        coordinator.selectNotchTab(.chat)
+                        coordinator.toggleDictation()
+                    }
+                    quickActionTile(title: "Select Area", subtitle: "⌥S", icon: "viewfinder", tint: accentColor) {
+                        coordinator.selectNotchTab(.chat)
+                        coordinator.beginRegionSelect()
+                    }
+                    ForEach(coordinator.memoryStore.workflows.prefix(2)) { wf in
+                        quickActionTile(
+                            title: wf.name,
+                            subtitle: "/\(wf.trigger)",
+                            icon: "bolt.fill",
+                            tint: GoogleGeminiPalette.green
+                        ) {
+                            coordinator.selectNotchTab(.chat)
+                            coordinator.runWorkflow(wf)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+
+            Spacer(minLength: 2)
+        }
+        .onAppear {
+            mediaService.refresh()
+        }
+    }
+
+    private var nowPlayingCard: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return HStack(spacing: 13) {
+            // Album / Audio Visualizer Glass Emblem
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                accentColor.opacity(0.52),
+                                Color(red: 0.48, green: 0.28, blue: 0.92).opacity(0.42)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
+                    )
+                    .frame(width: 56, height: 56)
+
+                if mediaService.snapshot?.isPlaying == true {
+                    AnimatedNotchSpectrumBars()
+                } else {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                if let track = mediaService.snapshot {
+                    HStack(spacing: 5) {
+                        Text(track.appName.uppercased())
+                            .font(.system(size: 9, weight: .bold, design: .rounded))
+                            .foregroundStyle(accentColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(accentColor.opacity(0.20)))
+                        if track.isPlaying {
+                            Text("PLAYING")
+                                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(GoogleGeminiPalette.green)
+                        }
+                    }
+                    Text(track.title)
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(track.artist.isEmpty ? track.album : track.artist)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.68))
+                        .lineLimit(1)
+                } else {
+                    Text("Nothing Playing")
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.92))
+                    Text("Control Spotify or Apple Music right from your notch")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.58))
+                        .lineLimit(2)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            // Native Transport Controls
+            HStack(spacing: 6) {
+                Button {
+                    coordinator.performNotchHaptic(.alignment)
+                    mediaService.performCommand("previous")
+                } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.88))
+                }
+                .buttonStyle(LiquidGlassOrbButtonStyle(size: 30))
+
+                Button {
+                    coordinator.performNotchHaptic(.generic)
+                    mediaService.performCommand("play_pause")
+                } label: {
+                    Image(systemName: mediaService.snapshot?.isPlaying == true ? "pause.fill" : "play.fill")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(LiquidGlassOrbButtonStyle(size: 38, tint: accentColor.opacity(0.62)))
+
+                Button {
+                    coordinator.performNotchHaptic(.alignment)
+                    mediaService.performCommand("next")
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.88))
+                }
+                .buttonStyle(LiquidGlassOrbButtonStyle(size: 30))
+            }
+        }
+        .padding(13)
+        .background(
+            shape.fill(Color.black.opacity(0.24))
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.26), Color.white.opacity(0.06)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.8
+                    )
+                )
+        )
+    }
+
+    private func quickActionTile(
+        title: String,
+        subtitle: String,
+        icon: String,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        return Button {
+            coordinator.performNotchHaptic(.alignment)
+            action()
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Image(systemName: icon)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(tint.opacity(0.18)))
+                    Spacer(minLength: 4)
+                    Text(subtitle)
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .lineLimit(1)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                shape.fill(Color.black.opacity(0.22))
+                    .overlay(
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.24), Color.white.opacity(0.06)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.75
+                        )
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct AnimatedNotchSpectrumBars: View {
+    private func barHeight(index: Int, time: TimeInterval) -> CGFloat {
+        let freq: Double = 4.6 + Double(index) * 0.9
+        let phase: Double = Double(index) * 1.3
+        let wave: Double = 0.5 + 0.5 * sin(time * freq + phase)
+        return CGFloat(8.0 + 16.0 * wave)
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .bottom, spacing: 3.5) {
+                ForEach(0..<4, id: \.self) { idx in
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(0.95))
+                        .frame(width: 3.5, height: barHeight(index: idx, time: t))
+                }
+            }
+            .frame(height: 26, alignment: .bottom)
+        }
+    }
+}
+
 // MARK: - Native macOS 26 Liquid Glass Backdrop (Non-Nested, Safe on Both macOS 26 & macOS 15 CI)
 
-/// Renders true Apple macOS 26 Liquid Glass strictly as a non-nested background layer
-/// so inner controls, ScrollView, and TextField render with 100% crispness and zero glass-nesting suppression.
 private struct LiquidGlassBackdropView<S: InsettableShape>: View {
     let style: NotchGlassStyle
     let tint: Color?
@@ -1811,8 +2215,6 @@ private struct LiquidGlassBackdropView<S: InsettableShape>: View {
     }
 }
 
-/// Inner specular liquid-glass pill layered cleanly above the island's native Liquid Glass backdrop
-/// (avoids illegal nested `.glassEffect` calls while preserving crisp refractive catchlights).
 private struct LiquidGlassPillModifier: ViewModifier {
     let tint: Color?
     let interactive: Bool
@@ -1847,7 +2249,6 @@ private struct LiquidGlassPillModifier: ViewModifier {
     }
 }
 
-/// Inner specular liquid-glass orb layered cleanly above the island's native Liquid Glass backdrop.
 private struct LiquidGlassCircleModifier: ViewModifier {
     let tint: Color?
     let interactive: Bool
@@ -1907,20 +2308,22 @@ private struct NotchGlassEffectView: NSViewRepresentable {
 // MARK: - Tactile Interactive Liquid Glass Button Styles
 
 private struct LiquidGlassOrbButtonStyle: ButtonStyle {
+    var size: CGFloat = 28
     var tint: Color? = nil
 
     func makeBody(configuration: Configuration) -> some View {
-        OrbBody(configuration: configuration, tint: tint)
+        OrbBody(configuration: configuration, size: size, tint: tint)
     }
 
     private struct OrbBody: View {
         let configuration: Configuration
+        let size: CGFloat
         let tint: Color?
         @State private var isHovered = false
 
         var body: some View {
             configuration.label
-                .frame(width: 28, height: 28)
+                .frame(width: size, height: size)
                 .modifier(LiquidGlassCircleModifier(tint: tint, interactive: true))
                 .scaleEffect(configuration.isPressed ? 0.88 : (isHovered ? 1.07 : 1.0))
                 .animation(.spring(response: 0.22, dampingFraction: 0.68), value: isHovered)
@@ -1979,7 +2382,7 @@ private struct iOSTypingIndicatorBubble: View {
                         cornerRadii: .init(topLeading: 18, bottomLeading: 6, bottomTrailing: 18, topTrailing: 18),
                         style: .continuous
                     )
-                    .fill(Color.black.opacity(0.22))
+                    .fill(Color.black.opacity(0.24))
                     .overlay(
                         UnevenRoundedRectangle(
                             cornerRadii: .init(topLeading: 18, bottomLeading: 6, bottomTrailing: 18, topTrailing: 18),

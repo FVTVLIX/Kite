@@ -1036,4 +1036,28 @@ final class KiteTests: XCTestCase {
 
         controller.setNotchPresentation(.hidden)
     }
+
+    func testMediaNowPlayingParserAndConcaveNotchIslandShape() {
+        let playing = MediaNowPlayingService.parseDelimitedPlayerOutput(
+            "playing|||Midnight City|||M83|||Hurry Up, We're Dreaming",
+            appName: "Spotify"
+        )
+        XCTAssertEqual(playing?.title, "Midnight City")
+        XCTAssertEqual(playing?.artist, "M83")
+        XCTAssertEqual(playing?.appName, "Spotify")
+        XCTAssertEqual(playing?.isPlaying, true)
+
+        let paused = MediaNowPlayingService.parseDelimitedPlayerOutput(
+            "paused|||Starboy|||The Weeknd|||Starboy",
+            appName: "Music"
+        )
+        XCTAssertEqual(paused?.isPlaying, false)
+        XCTAssertNil(MediaNowPlayingService.parseDelimitedPlayerOutput("", appName: "Spotify"))
+
+        let shape = NotchIslandShape(topEarRadius: 16, topCornerRadius: 0, bottomCornerRadius: 30)
+        let path = shape.path(in: CGRect(x: 0, y: 0, width: 552, height: 320))
+        XCTAssertFalse(path.isEmpty)
+        XCTAssertEqual(path.boundingRect.width, 552, accuracy: 1.0)
+        XCTAssertEqual(path.boundingRect.height, 320, accuracy: 1.0)
+    }
 }

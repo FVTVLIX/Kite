@@ -3,10 +3,11 @@ import SwiftUI
 
 /// Borderless floating panel docked at the MacBook Top Notch that accepts keyboard input,
 /// promotes passive hover-peek to active focus on the very first mouse click,
-/// and handles `Escape` cleanly to dismiss the bubble or retract back into the notch.
+/// supports trackpad swipe-up-to-tuck, and handles `Escape` cleanly.
 final class KiteFloatingPanel: NSPanel {
     var onEscapePressed: (() -> Void)?
     var onFirstMouseClick: (() -> Void)?
+    var onSwipeUpToDismiss: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -34,11 +35,12 @@ private final class FirstMouseHostingView<Content: View>: NSHostingView<Content>
     }
 }
 
-/// Shares exact physical MacBook notch vs. flat external monitor metrics & spring presentation state with `KiteHUDView`.
+/// Shares exact physical MacBook notch geometry (height + camera cutout width) & spring state with `KiteHUDView`.
 @MainActor
 public final class NotchWindowMetrics: ObservableObject {
     @Published public var hasPhysicalNotch: Bool = false
     @Published public var notchHeight: CGFloat = 0
+    @Published public var notchCutoutWidth: CGFloat = 216
     /// Drives the bouncy Dynamic Island SwiftUI spring bloom/tuck animation inside `KiteHUDView`.
     @Published public var isPresented: Bool = false
 
@@ -83,10 +85,10 @@ public final class OverlayWindowController {
                 messages: self.coordinator.chatMessages,
                 hasInlineControlCards: hasControls,
                 sizePreset: sizePreset,
-                showCustomizeDrawer: false
+                selectedTab: self.coordinator.selectedNotchTab
             )
-            let visibleHeight = min(panel.frame.size.height, self.notchMetrics.notchHeight + max(chatHeight, 360) + 20)
-            let cardWidth = min(panel.frame.size.width, sizePreset.cardWidth + 12)
+            let visibleHeight = min(panel.frame.size.height, self.notchMetrics.notchHeight + max(chatHeight, 290) + 20)
+            let cardWidth = min(panel.frame.size.width, sizePreset.cardWidth + 36)
             return CGRect(
                 x: panel.frame.midX - cardWidth / 2,
                 y: panel.frame.maxY - visibleHeight,
@@ -273,13 +275,24 @@ public final class OverlayWindowController {
     }
 
     private func updateNotchMetrics(for screen: NSScreen) {
-        let hasNotch = screen.auxiliaryTopLeftArea != nil && screen.auxiliaryTopRightArea != nil
+        let auxLeft = screen.auxiliaryTopLeftArea
+        let auxRight = screen.auxiliaryTopRightArea
+        let hasNotch = auxLeft != nil && auxRight != nil
         let height = hasNotch ? max(30, screen.frame.maxY - screen.visibleFrame.maxY) : 0
+        let cutoutWidth: CGFloat = {
+            if let l = auxLeft, let r = auxRight {
+                return min(max(r.minX - l.maxX, 170), 260)
+            }
+            return 216
+        }()
         if notchMetrics.hasPhysicalNotch != hasNotch {
             notchMetrics.hasPhysicalNotch = hasNotch
         }
         if abs(notchMetrics.notchHeight - height) > 0.5 {
             notchMetrics.notchHeight = height
+        }
+        if abs(notchMetrics.notchCutoutWidth - cutoutWidth) > 0.5 {
+            notchMetrics.notchCutoutWidth = cutoutWidth
         }
     }
 

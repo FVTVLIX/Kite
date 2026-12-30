@@ -94,10 +94,11 @@ public final class KiteCoordinator: ObservableObject {
     @Published public var guidedTourTotal: Int = 0
     @Published public var guidedTourCurrentTitle: String = ""
 
-    // Contextual Multi-Turn Notch Chat
+    // Contextual Multi-Turn Notch Chat & Native Notch Tabs
     @Published public var chatMessages: [KiteChatMessage] = []
     @Published public var isChatExpanded: Bool = true
     @Published public var isNotchPinned: Bool = false
+    @Published public var selectedNotchTab: NotchTab = .chat
     @Published public var activeHighlightedSlideID: UUID?
 
     // Milestone 6: In-App GitHub Release Update Checker
@@ -150,6 +151,7 @@ public final class KiteCoordinator: ObservableObject {
     public let authManager = GoogleAuthManager()
     public let memoryStore = MemoryAndWorkflowStore()
     public let updateChecker = ReleaseUpdateChecker()
+    public let mediaService = MediaNowPlayingService()
     public let screenService = ScreenContextService()
     public let inputExecutor = DesktopInputExecutor()
     public let audioEngine = LiveAudioEngine()
@@ -177,6 +179,7 @@ public final class KiteCoordinator: ObservableObject {
     private var trailCleanupTimer: Timer?
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
+    private var globalClickMonitor: Any?
     private var shakeDetector = CursorShakeDetector()
     private var isAutopilotGliding: Bool = false
     private var isReturningToCursor: Bool = false
@@ -239,11 +242,31 @@ public final class KiteCoordinator: ObservableObject {
         }
     }
 
+    /// Subtle native MacBook Force Touch haptic micro-tap when interacting with the hardware notch.
+    public func performNotchHaptic(_ pattern: NSHapticFeedbackManager.FeedbackPattern = .alignment) {
+        guard settings.enableNotchHaptics else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
+    }
+
+    public func selectNotchTab(_ tab: NotchTab) {
+        guard selectedNotchTab != tab else { return }
+        selectedNotchTab = tab
+        performNotchHaptic(.alignment)
+        noteHUDInteraction()
+        if tab == .media {
+            mediaService.refresh()
+        }
+    }
+
     /// Gently slides the unified iOS Chat window straight down from the top notch on hover (without stealing focus!).
     public func peekNotch() {
         guard notchPresentation == .hidden, !isSelectingRegion else { return }
         cancelNotchHoverTimers()
         notchPresentation = .peeking
+        performNotchHaptic(.alignment)
+        if selectedNotchTab == .media {
+            mediaService.refresh()
+        }
     }
 
     /// Promotes a hover-peeked chat window into full interactive focus when the user clicks inside it.
@@ -275,6 +298,7 @@ public final class KiteCoordinator: ObservableObject {
     /// Pins or unpins the notch chat window so it stays open while working across other apps.
     public func toggleNotchPinned() {
         isNotchPinned.toggle()
+        performNotchHaptic(.generic)
         if isNotchPinned {
             cancelAutoHideTimers()
             cancelNotchHoverTimers()
@@ -2023,6 +2047,31 @@ public final class KiteCoordinator: ObservableObject {
                 self?.handleRawMouseMoved()
             }
             return event
+        }
+        // Native macOS notch behavior: clicking outside into another app cleanly tucks the unpinned notch away
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleGlobalMouseClickOutsideNotch()
+            }
+        }
+    }
+
+    private func handleGlobalMouseClickOutsideNotch() {
+        guard notchPresentation != .hidden, !isNotchPinned, !isSelectingRegion else { return }
+        if isDictating || isLiveSessionActive || isAutomationRunning || isGuidedTourActive || pendingConfirmation != nil {
+            return
+        }
+        if case .thinking = state { return }
+        if case .acting = state { return }
+        let loc = NSEvent.mouseLocation
+        if let hudRect = hudScreenRectProvider?(), hudRect.insetBy(dx: -8, dy: -8).contains(loc) {
+            return
+        }
+        // Gently tuck the notch back into the bezel when user clicks back into another app
+        if notchPresentation == .peeking {
+            retractNotchFromPeek()
+        } else {
+            dismiss()
         }
     }
 

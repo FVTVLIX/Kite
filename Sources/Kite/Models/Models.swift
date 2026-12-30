@@ -86,6 +86,22 @@ public enum NotchTintPreset: String, CaseIterable, Identifiable, Codable, Sendab
     public var id: String { rawValue }
 }
 
+public enum NotchTab: String, CaseIterable, Identifiable, Sendable {
+    case chat = "Chat"
+    case media = "Media"
+    case studio = "Style"
+
+    public var id: String { rawValue }
+
+    public var systemImage: String {
+        switch self {
+        case .chat: return "bubble.left.and.bubble.right.fill"
+        case .media: return "music.note"
+        case .studio: return "slider.horizontal.3"
+        }
+    }
+}
+
 public enum NotchSizePreset: String, CaseIterable, Identifiable, Codable, Sendable {
     case compact = "Compact"
     case standard = "Standard"
@@ -93,23 +109,24 @@ public enum NotchSizePreset: String, CaseIterable, Identifiable, Codable, Sendab
 
     public var id: String { rawValue }
 
+    /// Widths sized generously around the physical MacBook camera cutout (~220pt) so left & right wings stay spacious.
     public var cardWidth: CGFloat {
         switch self {
-        case .compact: return 424
-        case .standard: return 484
-        case .wide: return 568
+        case .compact: return 464
+        case .standard: return 520
+        case .wide: return 596
         }
     }
 
     public var panelWidth: CGFloat {
-        cardWidth + 56
+        cardWidth + 72
     }
 
     public var maxChatHeight: CGFloat {
         switch self {
-        case .compact: return 410
-        case .standard: return 490
-        case .wide: return 560
+        case .compact: return 420
+        case .standard: return 496
+        case .wide: return 566
         }
     }
 }
@@ -203,6 +220,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var notchTint: NotchTintPreset = .adaptive
     public var notchSize: NotchSizePreset = .standard
     public var notchAnimationStyle: NotchAnimationStyle = .bouncy
+    public var enableNotchHaptics: Bool = true
     public var enableLocalMemory: Bool = true
     public var hasCompletedOnboarding: Bool = false
 
@@ -248,6 +266,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         notchTint = (try? c.decodeIfPresent(NotchTintPreset.self, forKey: .notchTint)) ?? defaults.notchTint
         notchSize = (try? c.decodeIfPresent(NotchSizePreset.self, forKey: .notchSize)) ?? defaults.notchSize
         notchAnimationStyle = (try? c.decodeIfPresent(NotchAnimationStyle.self, forKey: .notchAnimationStyle)) ?? defaults.notchAnimationStyle
+        enableNotchHaptics = try c.decodeIfPresent(Bool.self, forKey: .enableNotchHaptics) ?? defaults.enableNotchHaptics
         enableLocalMemory = try c.decodeIfPresent(Bool.self, forKey: .enableLocalMemory) ?? defaults.enableLocalMemory
         hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? defaults.hasCompletedOnboarding
         redactedBundleIDs = try c.decodeIfPresent([String].self, forKey: .redactedBundleIDs) ?? defaults.redactedBundleIDs
