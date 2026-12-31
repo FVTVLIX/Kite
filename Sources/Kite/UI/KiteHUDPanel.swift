@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 /// Authentic Native macOS Liquid Glass Notch Companion:
 /// - Hardware-merged concave-ear `NotchIslandShape` backed by true macOS 26 `.glassEffect`.
@@ -13,6 +14,7 @@ public struct KiteHUDView: View {
     public var onOpenSettings: () -> Void
 
     @State private var showActivityDrawer = false
+    @State private var isDropTargeted = false
     @FocusState private var isPromptFocused: Bool
     @Namespace private var tabSelectionNamespace
 
@@ -32,7 +34,8 @@ public struct KiteHUDView: View {
         hasInlineControlCards: Bool,
         sizePreset: NotchSizePreset = .standard,
         showCustomizeDrawer: Bool = false,
-        selectedTab: NotchTab = .chat
+        selectedTab: NotchTab = .chat,
+        hasAttachments: Bool = false
     ) -> CGFloat {
         switch selectedTab {
         case .media:
@@ -40,7 +43,7 @@ public struct KiteHUDView: View {
         case .studio:
             return 344
         case .chat:
-            let extraControls: CGFloat = hasInlineControlCards ? 52 : 0
+            let extraControls: CGFloat = (hasInlineControlCards ? 52 : 0) + (hasAttachments ? 32 : 0)
             if messages.isEmpty {
                 return min(sizePreset.maxChatHeight, 250 + extraControls)
             }
@@ -57,7 +60,8 @@ public struct KiteHUDView: View {
             messages: coordinator.chatMessages,
             hasInlineControlCards: hasInlineControlCards,
             sizePreset: coordinator.settings.notchSize,
-            selectedTab: coordinator.selectedNotchTab
+            selectedTab: coordinator.selectedNotchTab,
+            hasAttachments: !coordinator.pendingAttachments.isEmpty
         )
     }
 
@@ -230,9 +234,89 @@ public struct KiteHUDView: View {
         .overlay(
             liquidSpecularRimOverlay(shape: islandShape)
         )
+        .overlay {
+            if isDropTargeted {
+                notchDropTargetOverlay(shape: islandShape)
+            }
+        }
         .clipShape(islandShape)
         .shadow(color: .black.opacity(0.32), radius: 24, x: 0, y: 14)
         .padding(.top, isMergedNotch ? 0 : 4)
+        .onDrop(of: [.fileURL, .image, .utf8PlainText], isTargeted: $isDropTargeted) { providers in
+            handleNotchDrop(providers: providers)
+        }
+    }
+
+    private func notchDropTargetOverlay(shape: NotchIslandShape) -> some View {
+        ZStack {
+            shape.fill(accentColor.opacity(0.16))
+            shape.inset(by: 6)
+                .stroke(
+                    Color.white.opacity(0.55),
+                    style: StrokeStyle(lineWidth: 1.2, dash: [6, 5])
+                )
+            VStack(spacing: 6) {
+                Image(systemName: "tray.and.arrow.down")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(.white)
+                Text("Drop to ask Kite")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.95))
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.black.opacity(0.45))
+            )
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func handleNotchDrop(providers: [NSItemProvider]) -> Bool {
+        var handled = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                handled = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    let resolvedURL: URL?
+                    if let url = item as? URL {
+                        resolvedURL = url
+                    } else if let data = item as? Data {
+                        resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let nsURL = item as? NSURL {
+                        resolvedURL = nsURL as URL
+                    } else if let path = item as? String {
+                        resolvedURL = URL(string: path) ?? URL(fileURLWithPath: path)
+                    } else {
+                        resolvedURL = nil
+                    }
+                    guard let resolvedURL else { return }
+                    Task { @MainActor in
+                        coordinator.attachDroppedURLs([resolvedURL])
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                handled = true
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    guard let data else { return }
+                    Task { @MainActor in
+                        if let image = NSImage(data: data) {
+                            coordinator.attachDroppedImage(image)
+                        }
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.utf8PlainText.identifier) {
+                handled = true
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier) { data, _ in
+                    guard let data, let text = String(data: data, encoding: .utf8) else { return }
+                    Task { @MainActor in
+                        coordinator.attachDroppedText(text)
+                    }
+                }
+            }
+        }
+        return handled
     }
 
     // MARK: - A. Left & Right Hardware Notch Wings
@@ -496,9 +580,55 @@ public struct KiteHUDView: View {
                 .padding(.bottom, 6)
             }
 
+            // Removable Attachment Chips (from Drag-and-Drop onto Notch)
+            if !coordinator.pendingAttachments.isEmpty {
+                pendingAttachmentsStrip
+            }
+
             // Clean Native Messages-Style Composer Bar
             nativeComposerBar
         }
+    }
+
+    private var pendingAttachmentsStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(coordinator.pendingAttachments) { attachment in
+                    HStack(spacing: 5) {
+                        Image(systemName: attachment.systemImage)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.75))
+                        Text(attachment.name)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.90))
+                            .lineLimit(1)
+                            .frame(maxWidth: 130)
+                        Button {
+                            coordinator.removeAttachment(id: attachment.id)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.55))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Remove attachment")
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.white.opacity(0.10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
+                            )
+                    )
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+        .padding(.top, 2)
+        .padding(.bottom, 2)
     }
 
     // MARK: - Calm, Minimal Empty State (Zero Cliché Halo Orbs)
@@ -920,27 +1050,49 @@ public struct KiteHUDView: View {
     @ViewBuilder
     private func iOSChatBubbleRow(_ msg: KiteChatMessage, isLatestAssistant: Bool) -> some View {
         if msg.role == .user {
-            userChatBubble(msg.text)
+            userChatBubble(msg.text, attachmentNames: msg.attachmentNames)
         } else {
             assistantChatBubble(msg, isLatestAssistant: isLatestAssistant)
         }
     }
 
-    private func userChatBubble(_ text: String) -> some View {
+    private func userChatBubble(_ text: String, attachmentNames: [String] = []) -> some View {
         let shape = UnevenRoundedRectangle(
             cornerRadii: .init(topLeading: 17, bottomLeading: 17, bottomTrailing: 5, topTrailing: 17),
             style: .continuous
         )
         return HStack {
             Spacer(minLength: 68)
-            Text(text)
-                .font(.system(size: 13, weight: .regular))
-                .foregroundStyle(.white)
-                .lineSpacing(2)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 8.5)
-                .background(shape.fill(accentColor))
-                .textSelection(.enabled)
+            VStack(alignment: .trailing, spacing: 4) {
+                if !attachmentNames.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(attachmentNames, id: \.self) { name in
+                            HStack(spacing: 3) {
+                                Image(systemName: "paperclip")
+                                    .font(.system(size: 9, weight: .medium))
+                                Text(name)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(.white.opacity(0.82))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.white.opacity(0.12))
+                            )
+                        }
+                    }
+                }
+                Text(text)
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(.white)
+                    .lineSpacing(2)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 8.5)
+                    .background(shape.fill(accentColor))
+                    .textSelection(.enabled)
+            }
         }
     }
 
@@ -1260,10 +1412,10 @@ public struct KiteHUDView: View {
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 21, weight: .regular))
-                    .foregroundStyle(hasPromptText ? accentColor : .white.opacity(0.24))
+                    .foregroundStyle(canSubmitPrompt ? accentColor : .white.opacity(0.24))
             }
             .buttonStyle(.plain)
-            .disabled(!hasPromptText)
+            .disabled(!canSubmitPrompt)
         }
     }
 
@@ -1537,6 +1689,10 @@ public struct KiteHUDView: View {
 
     private var hasPromptText: Bool {
         !coordinator.promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var canSubmitPrompt: Bool {
+        hasPromptText || !coordinator.pendingAttachments.isEmpty
     }
 
     private var isBusy: Bool {

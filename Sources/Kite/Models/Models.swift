@@ -1,5 +1,7 @@
 import Foundation
 import CoreGraphics
+import AppKit
+import UniformTypeIdentifiers
 
 // MARK: - Companion State
 
@@ -619,9 +621,207 @@ public struct ScreenContextSnapshot: Sendable {
     }
 }
 
+// MARK: - Notch Drag-and-Drop Attachments
+
+public struct NotchAttachment: Identifiable, Equatable, Sendable {
+    public enum Kind: String, Codable, Equatable, Sendable {
+        case image
+        case pdf
+        case text
+        case other
+    }
+
+    public static let maxInlineBytes = 6 * 1024 * 1024
+    public static let maxTextChars = 24_000
+
+    private static let textExtensions: Set<String> = [
+        "txt", "md", "markdown", "json", "csv", "tsv", "log",
+        "swift", "py", "js", "jsx", "ts", "tsx", "mjs", "cjs",
+        "html", "htm", "css", "scss", "xml", "svg",
+        "sh", "zsh", "bash", "yaml", "yml", "toml", "ini", "cfg",
+        "c", "h", "cpp", "hpp", "m", "mm", "rs", "go", "java", "kt", "rb", "php", "sql"
+    ]
+
+    public let id: UUID
+    public let name: String
+    public let mimeType: String
+    public let kind: Kind
+    public let inlineData: Data?
+    public let textContent: String?
+    public let fileURL: URL?
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        mimeType: String,
+        kind: Kind,
+        inlineData: Data? = nil,
+        textContent: String? = nil,
+        fileURL: URL? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.mimeType = mimeType
+        self.kind = kind
+        self.inlineData = inlineData
+        self.textContent = textContent
+        self.fileURL = fileURL
+    }
+
+    public var systemImage: String {
+        switch kind {
+        case .image: return "photo"
+        case .pdf: return "doc.richtext"
+        case .text: return "doc.text"
+        case .other: return "paperclip"
+        }
+    }
+
+    public static func load(from url: URL) -> NotchAttachment? {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+        }
+
+        let name = url.lastPathComponent.isEmpty ? "Attachment" : url.lastPathComponent
+        let ext = url.pathExtension.lowercased()
+        let resourceType = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+            ?? UTType(filenameExtension: ext)
+
+        // 1. Images (.png, .jpg, .jpeg, .heic, .webp, .tiff, .gif, etc.) -> compressed JPEG inlineData
+        if resourceType?.conforms(to: .image) == true || ["png", "jpg", "jpeg", "heic", "heif", "webp", "tiff", "gif", "bmp"].contains(ext) {
+            if let image = NSImage(contentsOf: url),
+               let jpeg = compressImageToJPEG(image, maxDimension: 1600, maxBytes: maxInlineBytes) {
+                return NotchAttachment(
+                    name: name,
+                    mimeType: "image/jpeg",
+                    kind: .image,
+                    inlineData: jpeg,
+                    fileURL: url
+                )
+            }
+            if let raw = try? Data(contentsOf: url), raw.count <= maxInlineBytes {
+                let mime = resourceType?.preferredMIMEType ?? "image/jpeg"
+                return NotchAttachment(name: name, mimeType: mime, kind: .image, inlineData: raw, fileURL: url)
+            }
+            return nil
+        }
+
+        // 2. PDF -> raw application/pdf inlineData (capped at 6 MB)
+        if resourceType?.conforms(to: .pdf) == true || ext == "pdf" {
+            guard let data = try? Data(contentsOf: url), data.count <= maxInlineBytes else { return nil }
+            return NotchAttachment(
+                name: name,
+                mimeType: "application/pdf",
+                kind: .pdf,
+                inlineData: data,
+                fileURL: url
+            )
+        }
+
+        // 3. Text / Source Code / Structured Data
+        let isKnownText = textExtensions.contains(ext)
+            || resourceType?.conforms(to: .text) == true
+            || resourceType?.conforms(to: .sourceCode) == true
+            || resourceType?.conforms(to: .json) == true
+            || resourceType?.conforms(to: .xml) == true
+            || resourceType?.conforms(to: .yaml) == true
+
+        if isKnownText,
+           let raw = try? Data(contentsOf: url),
+           raw.count <= 2 * 1024 * 1024,
+           let decoded = String(data: raw, encoding: .utf8) ?? String(data: raw, encoding: .isoLatin1) {
+            let trimmed = String(decoded.prefix(maxTextChars))
+            let mime = resourceType?.preferredMIMEType ?? "text/plain"
+            return NotchAttachment(
+                name: name,
+                mimeType: mime,
+                kind: .text,
+                textContent: trimmed,
+                fileURL: url
+            )
+        }
+
+        // 4. Fallback metadata reference for unsupported binary files
+        return NotchAttachment(
+            name: name,
+            mimeType: resourceType?.preferredMIMEType ?? "application/octet-stream",
+            kind: .other,
+            textContent: "File path: \(url.path)",
+            fileURL: url
+        )
+    }
+
+    public static func fromImage(_ image: NSImage, name: String = "Dropped Image.jpg") -> NotchAttachment? {
+        guard let jpeg = compressImageToJPEG(image, maxDimension: 1600, maxBytes: maxInlineBytes) else {
+            return nil
+        }
+        return NotchAttachment(name: name, mimeType: "image/jpeg", kind: .image, inlineData: jpeg)
+    }
+
+    public static func fromDroppedText(_ text: String) -> NotchAttachment {
+        let trimmed = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxTextChars))
+        let preview = trimmed.split(separator: "\n").first.map { String($0.prefix(24)) } ?? "Dropped Text"
+        let label = preview.isEmpty ? "Dropped Text" : "\(preview)…"
+        return NotchAttachment(
+            name: label,
+            mimeType: "text/plain",
+            kind: .text,
+            textContent: trimmed
+        )
+    }
+
+    private static func compressImageToJPEG(_ image: NSImage, maxDimension: CGFloat, maxBytes: Int) -> Data? {
+        var proposed = CGRect(origin: .zero, size: image.size)
+        guard let cgImage = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil) else {
+            guard let tiff = image.tiffRepresentation,
+                  let rep = NSBitmapImageRep(data: tiff) else { return nil }
+            return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.80])
+        }
+
+        let w = CGFloat(cgImage.width)
+        let h = CGFloat(cgImage.height)
+        guard w > 0, h > 0 else { return nil }
+
+        let scale = min(1.0, maxDimension / max(w, h))
+        let targetW = max(1, Int((w * scale).rounded()))
+        let targetH = max(1, Int((h * scale).rounded()))
+
+        let rep: NSBitmapImageRep
+        if scale < 0.999,
+           let ctx = CGContext(
+               data: nil,
+               width: targetW,
+               height: targetH,
+               bitsPerComponent: 8,
+               bytesPerRow: 0,
+               space: CGColorSpaceCreateDeviceRGB(),
+               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+           ) {
+            ctx.interpolationQuality = .high
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+            if let scaled = ctx.makeImage() {
+                rep = NSBitmapImageRep(cgImage: scaled)
+            } else {
+                rep = NSBitmapImageRep(cgImage: cgImage)
+            }
+        } else {
+            rep = NSBitmapImageRep(cgImage: cgImage)
+        }
+
+        for quality in [0.82, 0.68, 0.52] {
+            if let data = rep.representation(using: .jpeg, properties: [.compressionFactor: quality]),
+               data.count <= maxBytes {
+                return data
+            }
+        }
+        return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.42])
+    }
+}
+
 // MARK: - Contextual Notch Chat Message (with Persistent Clickable Slides/Steps)
 
-public struct KiteChatMessage: Identifiable, Equatable, Sendable {
+public struct KiteChatMessage: Codable, Identifiable, Equatable, Sendable {
     public enum Role: String, Codable, Sendable {
         case user
         case assistant
@@ -635,6 +835,7 @@ public struct KiteChatMessage: Identifiable, Equatable, Sendable {
     public var walkthroughSteps: [WalkthroughStep]
     public var highlightRect: NormalizedRect?
     public var highlightLabel: String?
+    public var attachmentNames: [String]
     public var timestamp: Date
 
     public init(
@@ -645,6 +846,7 @@ public struct KiteChatMessage: Identifiable, Equatable, Sendable {
         walkthroughSteps: [WalkthroughStep] = [],
         highlightRect: NormalizedRect? = nil,
         highlightLabel: String? = nil,
+        attachmentNames: [String] = [],
         timestamp: Date = Date()
     ) {
         self.id = id
@@ -654,7 +856,21 @@ public struct KiteChatMessage: Identifiable, Equatable, Sendable {
         self.walkthroughSteps = walkthroughSteps
         self.highlightRect = highlightRect
         self.highlightLabel = highlightLabel
+        self.attachmentNames = attachmentNames
         self.timestamp = timestamp
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        role = try c.decode(Role.self, forKey: .role)
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        tourStops = try c.decodeIfPresent([GuidedTourStop].self, forKey: .tourStops) ?? []
+        walkthroughSteps = try c.decodeIfPresent([WalkthroughStep].self, forKey: .walkthroughSteps) ?? []
+        highlightRect = try c.decodeIfPresent(NormalizedRect.self, forKey: .highlightRect)
+        highlightLabel = try c.decodeIfPresent(String.self, forKey: .highlightLabel)
+        attachmentNames = try c.decodeIfPresent([String].self, forKey: .attachmentNames) ?? []
+        timestamp = try c.decodeIfPresent(Date.self, forKey: .timestamp) ?? Date()
     }
 }
 

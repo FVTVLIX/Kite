@@ -96,6 +96,7 @@ public final class KiteCoordinator: ObservableObject {
 
     // Contextual Multi-Turn Notch Chat & Native Notch Tabs
     @Published public var chatMessages: [KiteChatMessage] = []
+    @Published public var pendingAttachments: [NotchAttachment] = []
     @Published public var isChatExpanded: Bool = true
     @Published public var isNotchPinned: Bool = false
     @Published public var selectedNotchTab: NotchTab = .chat
@@ -150,6 +151,7 @@ public final class KiteCoordinator: ObservableObject {
 
     public let authManager = GoogleAuthManager()
     public let memoryStore = MemoryAndWorkflowStore()
+    public let chatHistoryStore: ChatHistoryStore
     public let updateChecker = ReleaseUpdateChecker()
     public let mediaService = MediaNowPlayingService()
     public let screenService = ScreenContextService()
@@ -194,7 +196,17 @@ public final class KiteCoordinator: ObservableObject {
     private var lastPromptGoal: String = ""
     private let settingsKey = "com.kiteapp.settings.v1"
 
-    public init() {
+    public init(chatHistoryStore: ChatHistoryStore? = nil) {
+        if let chatHistoryStore {
+            self.chatHistoryStore = chatHistoryStore
+        } else if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("kite-test-chat-\(UUID().uuidString).json")
+            self.chatHistoryStore = ChatHistoryStore(storageURL: tempURL)
+        } else {
+            self.chatHistoryStore = ChatHistoryStore()
+        }
+
         let loadedSettings: AppSettings
         if let data = UserDefaults.standard.data(forKey: "com.kiteapp.settings.v1"),
            let decoded = try? JSONDecoder().decode(AppSettings.self, from: data) {
@@ -206,6 +218,7 @@ public final class KiteCoordinator: ObservableObject {
         self.mode = loadedSettings.defaultMode
         self.liveClient = GeminiLiveClient(authManager: authManager)
         self.computerUseAgent = GeminiComputerUseAgent(authManager: authManager)
+        self.chatMessages = self.chatHistoryStore.load()
 
         talkBackEngine.onSpeakingChanged = { [weak self] speaking in
             self?.isSpeakingReply = speaking
@@ -290,7 +303,8 @@ public final class KiteCoordinator: ObservableObject {
     /// returning keyboard focus back to the user's previous app if Kite is still frontmost.
     public func retractNotchFromPeek() {
         guard notchPresentation != .hidden, !isNotchPinned else { return }
-        guard promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              pendingAttachments.isEmpty else { return }
         cancelNotchHoverTimers()
         isSummoned = false
         notchPresentation = .hidden
@@ -420,6 +434,7 @@ public final class KiteCoordinator: ObservableObject {
                   !self.isAutomationRunning,
                   !self.isGuidedTourActive,
                   self.pendingConfirmation == nil,
+                  self.pendingAttachments.isEmpty,
                   self.promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return
             }
@@ -773,6 +788,64 @@ public final class KiteCoordinator: ObservableObject {
         dismiss()
     }
 
+    // MARK: - Notch Drag-and-Drop Attachments
+
+    public func attachDroppedURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        var added = 0
+        for url in urls {
+            if pendingAttachments.count >= 4 { break }
+            if pendingAttachments.contains(where: { $0.fileURL == url }) { continue }
+            if let attachment = NotchAttachment.load(from: url) {
+                pendingAttachments.append(attachment)
+                added += 1
+            }
+        }
+        if added > 0 {
+            selectedNotchTab = .chat
+            if notchPresentation == .peeking {
+                engageNotchChatFromPeek()
+            } else if notchPresentation == .hidden {
+                summon()
+            }
+            performNotchHaptic(.generic)
+        }
+    }
+
+    public func attachDroppedImage(_ image: NSImage, name: String = "Dropped Image.jpg") {
+        guard pendingAttachments.count < 4,
+              let attachment = NotchAttachment.fromImage(image, name: name) else { return }
+        pendingAttachments.append(attachment)
+        selectedNotchTab = .chat
+        if notchPresentation == .peeking {
+            engageNotchChatFromPeek()
+        } else if notchPresentation == .hidden {
+            summon()
+        }
+        performNotchHaptic(.generic)
+    }
+
+    public func attachDroppedText(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, pendingAttachments.count < 4 else { return }
+        pendingAttachments.append(NotchAttachment.fromDroppedText(trimmed))
+        selectedNotchTab = .chat
+        if notchPresentation == .peeking {
+            engageNotchChatFromPeek()
+        } else if notchPresentation == .hidden {
+            summon()
+        }
+        performNotchHaptic(.generic)
+    }
+
+    public func removeAttachment(id: UUID) {
+        pendingAttachments.removeAll { $0.id == id }
+    }
+
+    public func clearAttachments() {
+        pendingAttachments.removeAll()
+    }
+
     public func startNewChat() {
         talkBackEngine.stop()
         stopGuidedTour(returnToCursor: true)
@@ -781,6 +854,8 @@ public final class KiteCoordinator: ObservableObject {
         activeHighlightedSlideID = nil
         activeAssistantMessageID = nil
         chatMessages.removeAll()
+        pendingAttachments.removeAll()
+        chatHistoryStore.clear()
         guideHistory.removeAll()
         lastAssistantMessage = ""
         cursorBubbleText = ""
@@ -796,13 +871,14 @@ public final class KiteCoordinator: ObservableObject {
         startNewChat()
     }
 
-    private func beginUserTurnInChat(_ text: String) {
+    private func beginUserTurnInChat(_ text: String, attachmentNames: [String] = []) {
         activeAssistantMessageID = nil
         isChatExpanded = true
-        chatMessages.append(KiteChatMessage(role: .user, text: text))
+        chatMessages.append(KiteChatMessage(role: .user, text: text, attachmentNames: attachmentNames))
         if chatMessages.count > 40 {
             chatMessages.removeFirst(chatMessages.count - 40)
         }
+        chatHistoryStore.save(chatMessages)
     }
 
     private func upsertAssistantChatMessage(
@@ -836,6 +912,7 @@ public final class KiteCoordinator: ObservableObject {
             }
         }
         isChatExpanded = true
+        chatHistoryStore.save(chatMessages)
     }
 
     /// Formats recent multi-turn chat messages (including slide/spot details) as context for follow-up questions.
@@ -1172,11 +1249,16 @@ public final class KiteCoordinator: ObservableObject {
             isDictating = false
             inputAudioLevel = 0
         }
-        let trimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        let rawTrimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attachmentsToSend = pendingAttachments
+        guard !rawTrimmed.isEmpty || !attachmentsToSend.isEmpty else { return }
+        let trimmed = rawTrimmed.isEmpty
+            ? "Explain and help me with the attached file(s)."
+            : rawTrimmed
         promptText = ""
+        pendingAttachments = []
         cursorBubbleText = ""
-        beginUserTurnInChat(trimmed)
+        beginUserTurnInChat(trimmed, attachmentNames: attachmentsToSend.map(\.name))
 
         // Check custom saved workflows first (exact trigger, /trigger, or "trigger: extra")
         if let match = MemoryAndWorkflowStore.matchWorkflow(for: trimmed, in: memoryStore.workflows) {
@@ -1186,9 +1268,13 @@ public final class KiteCoordinator: ObservableObject {
             }
             let effective = match.workflow.preferredMode
             if effective == .guide {
-                runGuideTask(goal: match.expandedGoal)
+                runGuideTask(goal: match.expandedGoal, attachments: attachmentsToSend)
             } else {
-                runComputerUseTask(goal: match.expandedGoal, effectiveMode: effective == .computerUse ? .computerUse : .auto)
+                runComputerUseTask(
+                    goal: match.expandedGoal,
+                    effectiveMode: effective == .computerUse ? .computerUse : .auto,
+                    attachments: attachmentsToSend
+                )
             }
             return
         }
@@ -1221,11 +1307,11 @@ public final class KiteCoordinator: ObservableObject {
                 try? await liveClient.sendTextPrompt(trimmed)
             }
         case .guide:
-            runGuideTask(goal: trimmed)
+            runGuideTask(goal: trimmed, attachments: attachmentsToSend)
         case .auto:
-            runComputerUseTask(goal: trimmed, effectiveMode: .auto)
+            runComputerUseTask(goal: trimmed, effectiveMode: .auto, attachments: attachmentsToSend)
         case .computerUse:
-            runComputerUseTask(goal: trimmed, effectiveMode: .computerUse)
+            runComputerUseTask(goal: trimmed, effectiveMode: .computerUse, attachments: attachmentsToSend)
         }
     }
 
@@ -1387,7 +1473,7 @@ public final class KiteCoordinator: ObservableObject {
         }
     }
 
-    public func runGuideTask(goal: String) {
+    public func runGuideTask(goal: String, attachments: [NotchAttachment] = []) {
         stopAgentTaskOnly()
         talkBackEngine.stop()
         lastPromptGoal = goal
@@ -1416,6 +1502,7 @@ public final class KiteCoordinator: ObservableObject {
                     history: self.buildConversationContext(),
                     settings: self.settings,
                     memoryContext: self.activeMemoryContext(),
+                    attachments: attachments,
                     onTextUpdate: { [weak self] partial in
                         Task { @MainActor [weak self] in
                             self?.cursorBubbleText = partial
@@ -1470,6 +1557,7 @@ public final class KiteCoordinator: ObservableObject {
                         snapshot: snapshot,
                         settings: self.settings,
                         memoryContext: self.activeMemoryContext(),
+                        attachments: attachments,
                         onTextUpdate: { [weak self] partial in
                             Task { @MainActor [weak self] in
                                 self?.cursorBubbleText = partial
@@ -1523,7 +1611,7 @@ public final class KiteCoordinator: ObservableObject {
 
     // MARK: - Mode 3: Smart Auto & Autonomous Computer Use Loop
 
-    public func runComputerUseTask(goal: String, effectiveMode: KiteMode = .computerUse) {
+    public func runComputerUseTask(goal: String, effectiveMode: KiteMode = .computerUse, attachments: [NotchAttachment] = []) {
         stopAgentTaskOnly()
         talkBackEngine.stop()
         lastPromptGoal = goal
@@ -1595,6 +1683,7 @@ public final class KiteCoordinator: ObservableObject {
                         history: history,
                         settings: self.settings,
                         memoryContext: self.activeMemoryContext(),
+                        attachments: step == 1 ? attachments : [],
                         onTextUpdate: { [weak self] partial in
                             Task { @MainActor [weak self] in
                                 self?.cursorBubbleText = partial
@@ -1623,6 +1712,7 @@ public final class KiteCoordinator: ObservableObject {
                                 snapshot: snapshot,
                                 settings: self.settings,
                                 memoryContext: self.activeMemoryContext(),
+                                attachments: step == 1 ? attachments : [],
                                 onTextUpdate: { [weak self] partial in
                                     Task { @MainActor [weak self] in
                                         self?.cursorBubbleText = partial
@@ -2099,9 +2189,11 @@ public final class KiteCoordinator: ObservableObject {
                 if settings.enableNotchHoverPeek && inNotch && notchPresentation == .hidden {
                     notchHoverLeaveTask?.cancel()
                     notchHoverLeaveTask = nil
+                    let isDraggingFile = (NSEvent.pressedMouseButtons & 1) != 0
+                    let openDelayNs: UInt64 = isDraggingFile ? 35_000_000 : 85_000_000
                     if notchHoverEnterTask == nil {
                         notchHoverEnterTask = Task { [weak self] in
-                            try? await Task.sleep(nanoseconds: 85_000_000)
+                            try? await Task.sleep(nanoseconds: openDelayNs)
                             guard !Task.isCancelled, let self else { return }
                             self.notchHoverEnterTask = nil
                             if self.isCursorInNotchZone && self.notchPresentation == .hidden {

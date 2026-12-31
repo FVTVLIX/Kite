@@ -85,7 +85,8 @@ public final class OverlayWindowController {
                 messages: self.coordinator.chatMessages,
                 hasInlineControlCards: hasControls,
                 sizePreset: sizePreset,
-                selectedTab: self.coordinator.selectedNotchTab
+                selectedTab: self.coordinator.selectedNotchTab,
+                hasAttachments: !self.coordinator.pendingAttachments.isEmpty
             )
             let wingH: CGFloat = self.notchMetrics.hasPhysicalNotch ? max(36, self.notchMetrics.notchHeight) : 40
             let visibleHeight = min(panel.frame.size.height, wingH + chatHeight + 12)

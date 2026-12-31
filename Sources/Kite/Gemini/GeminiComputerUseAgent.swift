@@ -49,7 +49,8 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
         snapshot: ScreenContextSnapshot,
         history: [String],
         settings: AppSettings,
-        memoryContext: String = ""
+        memoryContext: String = "",
+        attachments: [NotchAttachment] = []
     ) async throws -> GeminiTurnOutput {
         let credentials = try await authManager.credentials(for: settings)
         let url = try authManager.generateContentURL(model: settings.actionModel, credentials: credentials)
@@ -61,7 +62,8 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             snapshot: snapshot,
             history: history,
             apiMode: settings.computerUseAPIMode,
-            memoryContext: memoryContext
+            memoryContext: memoryContext,
+            attachments: attachments
         )
 
         var request = URLRequest(url: url)
@@ -92,6 +94,7 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
         history: [String],
         settings: AppSettings,
         memoryContext: String = "",
+        attachments: [NotchAttachment] = [],
         onTextUpdate: @escaping @Sendable (String) -> Void
     ) async throws -> GeminiTurnOutput {
         let credentials = try await authManager.credentials(for: settings)
@@ -104,7 +107,8 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             snapshot: snapshot,
             history: history,
             apiMode: settings.computerUseAPIMode,
-            memoryContext: memoryContext
+            memoryContext: memoryContext,
+            attachments: attachments
         )
 
         var request = URLRequest(url: url)
@@ -164,6 +168,7 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
         snapshot: ScreenContextSnapshot,
         settings: AppSettings,
         memoryContext: String = "",
+        attachments: [NotchAttachment] = [],
         onTextUpdate: @escaping @Sendable (String) -> Void
     ) async throws -> String {
         let credentials = try await authManager.credentials(for: settings)
@@ -181,6 +186,17 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
         \(snapshot.metadataPromptBlock)
         """
 
+        var userParts: [[String: Any]] = [
+            ["text": userText],
+            [
+                "inlineData": [
+                    "mimeType": "image/jpeg",
+                    "data": snapshot.jpegData.base64EncodedString()
+                ]
+            ]
+        ]
+        userParts.append(contentsOf: Self.attachmentContentParts(for: attachments))
+
         let body: [String: Any] = [
             "systemInstruction": [
                 "parts": [["text": "You are Kite, a crisp, helpful macOS visual companion. Answer directly in 2–4 natural sentences without calling tools."]]
@@ -188,15 +204,7 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             "contents": [
                 [
                     "role": "user",
-                    "parts": [
-                        ["text": userText],
-                        [
-                            "inlineData": [
-                                "mimeType": "image/jpeg",
-                                "data": snapshot.jpegData.base64EncodedString()
-                            ]
-                        ]
-                    ]
+                    "parts": userParts
                 ]
             ],
             "generationConfig": [
@@ -282,13 +290,32 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
 
     // MARK: - Request Builder
 
+    public static func attachmentContentParts(for attachments: [NotchAttachment]) -> [[String: Any]] {
+        var extra: [[String: Any]] = []
+        for attachment in attachments {
+            if let data = attachment.inlineData {
+                extra.append(["text": "[Attached \(attachment.kind.rawValue): \(attachment.name)]"])
+                extra.append([
+                    "inlineData": [
+                        "mimeType": attachment.mimeType,
+                        "data": data.base64EncodedString()
+                    ]
+                ])
+            } else if let text = attachment.textContent, !text.isEmpty {
+                extra.append(["text": "[Attached File: \(attachment.name)]\n\(text)"])
+            }
+        }
+        return extra
+    }
+
     public static func buildGenerateContentBody(
         goal: String,
         mode: KiteMode,
         snapshot: ScreenContextSnapshot,
         history: [String],
         apiMode: ComputerUseAPIMode,
-        memoryContext: String = ""
+        memoryContext: String = "",
+        attachments: [NotchAttachment] = []
     ) -> [String: Any] {
         let historyBlock = history.isEmpty
             ? "No actions executed yet."
@@ -386,6 +413,17 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             ]
         }
 
+        var userParts: [[String: Any]] = [
+            ["text": userText],
+            [
+                "inlineData": [
+                    "mimeType": "image/jpeg",
+                    "data": snapshot.jpegData.base64EncodedString()
+                ]
+            ]
+        ]
+        userParts.append(contentsOf: Self.attachmentContentParts(for: attachments))
+
         return [
             "systemInstruction": [
                 "parts": [["text": systemText]]
@@ -393,15 +431,7 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             "contents": [
                 [
                     "role": "user",
-                    "parts": [
-                        ["text": userText],
-                        [
-                            "inlineData": [
-                                "mimeType": "image/jpeg",
-                                "data": snapshot.jpegData.base64EncodedString()
-                            ]
-                        ]
-                    ]
+                    "parts": userParts
                 ]
             ],
             "tools": tools,

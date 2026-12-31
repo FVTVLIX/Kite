@@ -1071,4 +1071,108 @@ final class KiteTests: XCTestCase {
         XCTAssertEqual(path.boundingRect.width, 552, accuracy: 1.0)
         XCTAssertEqual(path.boundingRect.height, 320, accuracy: 1.0)
     }
+
+    func testNotchAttachmentLoadingAndMultimodalRequestParts() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kite-attach-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 1. Text/source file attachment
+        let swiftURL = tempDir.appendingPathComponent("Sample.swift")
+        try "let answer = 42\nprint(answer)".write(to: swiftURL, atomically: true, encoding: .utf8)
+        let textAttachment = try XCTUnwrap(NotchAttachment.load(from: swiftURL))
+        XCTAssertEqual(textAttachment.kind, .text)
+        XCTAssertEqual(textAttachment.name, "Sample.swift")
+        XCTAssertNil(textAttachment.inlineData)
+        XCTAssertTrue(textAttachment.textContent?.contains("let answer = 42") == true)
+
+        // 2. PNG image attachment converts cleanly to JPEG inlineData
+        let cgImg = makeTestCGImage(leftWhite: true)
+        let rep = NSBitmapImageRep(cgImage: cgImg)
+        let pngData = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        let pngURL = tempDir.appendingPathComponent("preview.png")
+        try pngData.write(to: pngURL)
+        let imgAttachment = try XCTUnwrap(NotchAttachment.load(from: pngURL))
+        XCTAssertEqual(imgAttachment.kind, .image)
+        XCTAssertEqual(imgAttachment.mimeType, "image/jpeg")
+        XCTAssertNotNil(imgAttachment.inlineData)
+        XCTAssertGreaterThan(imgAttachment.inlineData?.count ?? 0, 0)
+
+        // 3. Verify Gemini request body appends both text and image attachment parts
+        let snapshot = ScreenContextSnapshot(
+            jpegData: Data([0xFF, 0xD8, 0xFF]),
+            displayBounds: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            scaleFactor: 2,
+            activeAppName: "Finder",
+            activeAppBundleID: "com.apple.finder",
+            activeWindowTitle: "Downloads",
+            focusedElementSummary: "",
+            redactedWindowCount: 0
+        )
+        let body = GeminiComputerUseAgent.buildGenerateContentBody(
+            goal: "Review these files",
+            mode: .guide,
+            snapshot: snapshot,
+            history: [],
+            apiMode: .structuredTools,
+            attachments: [textAttachment, imgAttachment]
+        )
+        let contents = try XCTUnwrap(body["contents"] as? [[String: Any]])
+        let parts = try XCTUnwrap(contents.first?["parts"] as? [[String: Any]])
+        let textParts = parts.compactMap { $0["text"] as? String }
+        let inlineParts = parts.compactMap { $0["inlineData"] as? [String: Any] }
+
+        XCTAssertTrue(textParts.contains(where: { $0.contains("[Attached File: Sample.swift]") && $0.contains("let answer = 42") }))
+        XCTAssertTrue(textParts.contains(where: { $0.contains("[Attached image: preview.png]") }))
+        XCTAssertEqual(inlineParts.count, 2) // screenshot + dropped image
+        XCTAssertEqual(inlineParts.last?["mimeType"] as? String, "image/jpeg")
+    }
+
+    @MainActor
+    func testChatHistoryStorePersistsAndClearsSecurely() throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kite-chat-history-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let store = ChatHistoryStore(storageURL: tempURL)
+        XCTAssertTrue(store.load().isEmpty)
+
+        let tourStop = GuidedTourStop(
+            title: "Build Button",
+            callout: "Click here to compile your project.",
+            point: NormalizedPoint(x: 120, y: 80),
+            rect: NormalizedRect(x: 100, y: 60, width: 40, height: 40)
+        )
+        let userMsg = KiteChatMessage(
+            role: .user,
+            text: "Review this screenshot",
+            attachmentNames: ["preview.png", "Sample.swift"]
+        )
+        let assistantMsg = KiteChatMessage(
+            role: .assistant,
+            text: "Here's what I found.",
+            tourStops: [tourStop]
+        )
+
+        store.save([userMsg, assistantMsg])
+
+        // Verify owner-only 0600 POSIX permissions
+        let attrs = try FileManager.default.attributesOfItem(atPath: tempURL.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(perms, 0o600)
+
+        // Reload in a fresh store instance
+        let reloaded = ChatHistoryStore(storageURL: tempURL).load()
+        XCTAssertEqual(reloaded.count, 2)
+        XCTAssertEqual(reloaded[0].text, "Review this screenshot")
+        XCTAssertEqual(reloaded[0].attachmentNames, ["preview.png", "Sample.swift"])
+        XCTAssertEqual(reloaded[1].text, "Here's what I found.")
+        XCTAssertEqual(reloaded[1].tourStops.first?.title, "Build Button")
+
+        // Clear removes file and returns empty on reload
+        store.clear()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempURL.path))
+        XCTAssertTrue(ChatHistoryStore(storageURL: tempURL).load().isEmpty)
+    }
 }
