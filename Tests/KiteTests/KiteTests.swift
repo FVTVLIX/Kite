@@ -1026,15 +1026,20 @@ final class KiteTests: XCTestCase {
         coord.dismiss()
         XCTAssertEqual(coord.notchPresentation, .hidden)
 
-        // Verify OverlayWindowController keeps one consistent unified window size and responds to NotchSizePreset
+        // Verify OverlayWindowController pre-warms hudPanel invisibly at exact NotchSizePreset width
+        // (eliminating the 1-frame stale/wrong-size flash on very first peek)
         let controller = OverlayWindowController(coordinator: coord, onOpenSettings: {})
+        let expectedWidth = coord.settings.notchSize.panelWidth
+        XCTAssertEqual(controller.debugHUDPanelFrame?.width ?? 0, expectedWidth, accuracy: 0.5)
+        XCTAssertEqual(controller.debugHUDPanelAlpha ?? -1, 0, accuracy: 0.01)
+
         controller.setNotchPresentation(.peeking)
         let peekFrame = controller.debugHUDPanelFrame
         let peekContentSize = controller.debugHUDContentViewSize
-        let expectedWidth = coord.settings.notchSize.panelWidth
         XCTAssertNotNil(peekFrame)
         XCTAssertEqual(peekFrame?.width ?? 0, expectedWidth, accuracy: 0.5)
         XCTAssertEqual(peekContentSize?.width ?? 0, expectedWidth, accuracy: 0.5)
+        XCTAssertEqual(controller.debugHUDPanelAlpha ?? -1, 0, accuracy: 0.01)
 
         controller.setNotchPresentation(.expanded)
         let expandedFrame = controller.debugHUDPanelFrame

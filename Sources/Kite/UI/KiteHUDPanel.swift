@@ -151,17 +151,13 @@ public struct KiteHUDView: View {
         .animation(.easeOut(duration: 0.16), value: coordinator.isGuidedTourActive)
         .animation(.easeOut(duration: 0.16), value: coordinator.activeWalkthroughSteps.count)
         .onAppear {
-            if coordinator.notchPresentation != .hidden && coordinator.selectedNotchTab == .chat {
+            if notchMetrics.isPresented && coordinator.notchPresentation != .hidden && coordinator.selectedNotchTab == .chat {
                 isPromptFocused = true
                 coordinator.noteHUDInteraction()
             }
         }
         .onChange(of: coordinator.notchPresentation) { _, newValue in
-            if newValue != .hidden && coordinator.selectedNotchTab == .chat {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    isPromptFocused = true
-                }
-            } else if newValue == .hidden {
+            if newValue == .hidden {
                 isPromptFocused = false
             }
         }

@@ -102,6 +102,22 @@ public final class OverlayWindowController {
         coordinator.onStarScreenPointChanged = { [weak self] center in
             self?.moveStarWindow(toStarCenter: center)
         }
+
+        prewarmHUDPanel()
+    }
+
+    /// Pre-creates and lays out `hudPanel` offscreen at launch with exact screen notch metrics
+    /// so the very first hover-peek never flashes an un-laid-out or wrong-geometry frame.
+    public func prewarmHUDPanel() {
+        guard !NSScreen.screens.isEmpty else { return }
+        let screen = targetScreen()
+        updateNotchMetrics(for: screen)
+        ensureHUDPanel(on: screen)
+        guard let panel = hudPanel else { return }
+        notchMetrics.isPresented = false
+        panel.alphaValue = 0
+        panel.setFrame(computedHUDFrame(on: screen), display: false)
+        panel.contentView?.layoutSubtreeIfNeeded()
     }
 
     public func setLauncherVisible(_ visible: Bool) {
@@ -166,8 +182,8 @@ public final class OverlayWindowController {
 
         case .peeking:
             let screen = targetScreen()
-            ensureHUDPanel(on: screen)
             updateNotchMetrics(for: screen)
+            ensureHUDPanel(on: screen)
             syncDynamicWindows()
             positionNotchPanel(for: .peeking, on: screen, fromPrevious: previous)
             // Bring Kite to the front & focus the composer immediately on hover so user can type right away!
@@ -176,8 +192,8 @@ public final class OverlayWindowController {
 
         case .expanded:
             let screen = targetScreen()
-            ensureHUDPanel(on: screen)
             updateNotchMetrics(for: screen)
+            ensureHUDPanel(on: screen)
             syncDynamicWindows()
             positionNotchPanel(for: .expanded, on: screen, fromPrevious: previous)
             NSApp.activate(ignoringOtherApps: true)
@@ -343,16 +359,30 @@ public final class OverlayWindowController {
         self.overlayWindow = win
     }
 
+    private func computedHUDFrame(on screen: NSScreen) -> NSRect {
+        let full = screen.frame
+        let visible = screen.visibleFrame
+        let hasNotch = notchMetrics.hasPhysicalNotch
+        let notchH = notchMetrics.notchHeight
+        let topAnchorY: CGFloat = hasNotch ? full.maxY : (visible.maxY - 6)
+        let targetWidth: CGFloat = coordinator.settings.notchSize.panelWidth
+        let targetHeight: CGFloat = notchH + 660
+        let targetX = round(full.midX - targetWidth / 2)
+        return NSRect(x: targetX, y: topAnchorY - targetHeight, width: targetWidth, height: targetHeight)
+    }
+
     private func ensureHUDPanel(on screen: NSScreen) {
         guard hudPanel == nil else { return }
+        let initialFrame = computedHUDFrame(on: screen)
         let panel = KiteFloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
+            contentRect: initialFrame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
         panel.backgroundColor = .clear
         panel.isOpaque = false
+        panel.alphaValue = 0
         panel.hasShadow = false
         panel.isMovableByWindowBackground = false
         panel.level = .statusBar
@@ -381,6 +411,7 @@ public final class OverlayWindowController {
         hosting.safeAreaRegions = []
         hosting.autoresizingMask = [.width, .height]
         panel.contentView = hosting
+        panel.contentView?.layoutSubtreeIfNeeded()
         self.hudPanel = panel
     }
 
@@ -395,42 +426,45 @@ public final class OverlayWindowController {
         presentAnimationTask?.cancel()
         presentAnimationTask = nil
 
-        let full = screen.frame
-        let visible = screen.visibleFrame
         let hasNotch = notchMetrics.hasPhysicalNotch
-        let notchH = notchMetrics.notchHeight
 
         // On notched MacBooks, draw flush with screen.frame.maxY above the menu bar so Kite merges organically with the hardware notch!
         panel.level = hasNotch
             ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)
             : .statusBar
 
-        let topAnchorY: CGFloat = hasNotch ? full.maxY : (visible.maxY - 6)
-        let targetWidth: CGFloat = coordinator.settings.notchSize.panelWidth
-        let targetHeight: CGFloat = notchH + 660
-        let targetX = round(full.midX - targetWidth / 2)
-        let finalFrame = NSRect(x: targetX, y: topAnchorY - targetHeight, width: targetWidth, height: targetHeight)
-
-        panel.alphaValue = 1
-        if panel.frame != finalFrame {
-            panel.setFrame(finalFrame, display: true)
-        }
+        let finalFrame = computedHUDFrame(on: screen)
 
         if previous == .hidden {
             if !panel.isVisible {
-                // Start tucked inside the notch, then trigger the bouncy SwiftUI Dynamic Island spring on the next frame!
+                // Keep window invisible while SwiftUI commits the tucked layout at exact notch coordinates;
+                // then reveal alphaValue = 1 and trigger the spring bloom together on the next frame.
                 notchMetrics.isPresented = false
+                panel.alphaValue = 0
+                if panel.frame != finalFrame {
+                    panel.setFrame(finalFrame, display: false)
+                }
+                panel.contentView?.layoutSubtreeIfNeeded()
                 presentAnimationTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 16_000_000)
                     guard !Task.isCancelled, let self, self.currentNotchPresentation != .hidden else { return }
+                    self.hudPanel?.alphaValue = 1
                     self.notchMetrics.isPresented = true
                 }
             } else {
                 // User re-entered notch mid-retract: immediately bounce right back open!
+                if panel.frame != finalFrame {
+                    panel.setFrame(finalFrame, display: false)
+                }
+                panel.alphaValue = 1
                 notchMetrics.isPresented = true
             }
         } else {
-            // Already open (.peeking -> .expanded): stay rock-steady with zero re-bounce!
+            // Already open (.peeking -> .expanded or resize): stay rock-steady with zero re-bounce!
+            if panel.frame != finalFrame {
+                panel.setFrame(finalFrame, display: true)
+            }
+            panel.alphaValue = 1
             notchMetrics.isPresented = true
         }
     }
@@ -443,14 +477,16 @@ public final class OverlayWindowController {
 
         guard hudPanel?.isVisible == true else {
             notchMetrics.isPresented = false
+            hudPanel?.alphaValue = 0
             return
         }
 
-        // Trigger the snappy spring tuck-back directly into the MacBook notch, then orderOut once settled
+        // Trigger the snappy spring tuck-back directly into the MacBook notch, then hide invisibly once settled
         notchMetrics.isPresented = false
         hideOrderOutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 340_000_000)
             guard !Task.isCancelled, let self, self.currentNotchPresentation == .hidden else { return }
+            self.hudPanel?.alphaValue = 0
             self.hudPanel?.orderOut(nil)
         }
     }
@@ -473,5 +509,9 @@ public final class OverlayWindowController {
 
     public var debugHUDContentViewSize: CGSize? {
         hudPanel?.contentView?.frame.size
+    }
+
+    public var debugHUDPanelAlpha: CGFloat? {
+        hudPanel?.alphaValue
     }
 }
