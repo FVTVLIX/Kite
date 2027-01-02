@@ -3,7 +3,7 @@
 [![macOS CI](https://github.com/FVTVLIX/Kite/actions/workflows/ci.yml/badge.svg)](https://github.com/FVTVLIX/Kite/actions/workflows/ci.yml)
 
 > [!WARNING]
-> **Work in Progress (Early Alpha Preview — `v0.5.0-alpha`)**
+> **Work in Progress (Early Alpha Preview — `v0.6.0-alpha`)**
 > Kite is under active development. Features, animations, keyboard shortcuts, and internal APIs are still evolving, and you may encounter rough edges. Early testing, bug reports, and feedback are very welcome!
 
 A pure **Swift / SwiftUI** native macOS cursor companion and desktop action pilot — powered by **Google Gemini APIs**.
@@ -36,9 +36,11 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
 - **Compact HeyClicky-Style Cursor Bubble & Fluid Hover-Tour**: Responses stream word-by-word (`streamGenerateContent?alt=sse`) inside a sleek `11.5pt` luminous color-shifting bubble right next to the Kite Star. For screen overviews (`guided_tour`), the Kite Star glides fluidly across 2–4 key areas with a protected hover hold, breathing contrast-halo highlights (`box_2d` grounded), and a smooth live-tracking return glide back to your cursor.
 - **Native Hardware-Merged macOS Liquid Glass Notch App**: Concave-ear `NotchIslandShape` backed by macOS 26 `.glassEffect` (with a clean macOS 15 fallback), camera-flanking wings (**Chat**, **Tray**, **Media**, **Style**), hover-to-open immediate focus, auto-hide on hover leave, trackpad Force Touch haptics, and live glass/tint/width/spring customization.
 - **Rich Markdown & Code Blocks in Chat Bubbles**: Streaming-safe rendering for headings, paragraphs, inline formatting & inline code, bullet/numbered lists, blockquotes, and dark SF Mono code blocks with a 1-click **Copy** button.
-- **Dynamic Island Live Activities (Compact Idle Notch Wings)**: When tucked away, compact matte-black wings flank the physical MacBook camera notch to show live Listening, Thinking, Automation step progress, Guided Tour progress, Speaking, or Now Playing — staying completely hidden (zero idle overhead) when dormant.
-- **Notch File Shelf / Holding Tray & Drag-and-Drop**: Drag files, screenshots, PDFs, or text onto the notch to ask Kite or park on the **Tray → Files** shelf, then drag parked files right back out into Mail, Slack, Messages, or Finder.
-- **Private Clipboard History + AI Quick Actions**: Keeps the last 20 text/image clips strictly in memory (automatically skipping password managers and concealed/transient pasteboard types) with 1-click paste or instant **Rewrite**, **Summarize**, **Explain**, and **Fix** actions.
+- **Dynamic Island Live Activities & True Notch Morph**: Expands cleanly from the exact physical MacBook camera cutout size (`NotchIslandShape`) out to the full Liquid Glass window and shrinks back into the bezel with zero flicker. When tucked away, matte-black wings show live Listening, Thinking, Automation step progress, Guided Tour progress, Speaking, Focus Timer countdown, or Now Playing.
+- **Notch File Shelf, Quick Look & Instant On-Device OCR**: Drag files, screenshots, PDFs, or text onto the notch to ask Kite or park on the **Tray → Files** shelf, drag parked files back out into Mail/Slack/Finder, preview with native macOS **Quick Look**, or extract text offline via Apple `Vision` (`VNRecognizeTextRequest`) on any shelf image, clipboard image, or lassoed region.
+- **Pinned & Searchable Private Clipboard + AI Quick Actions**: Keeps the last 20 unpinned text/image clips strictly in memory (skipping password managers and concealed pasteboard types), persists pinned favorite text clips in `0600` JSON, and offers inline search, 1-click paste, or instant **Rewrite**, **Summarize**, **Explain**, and **Fix** actions.
+- **Notch Focus Timer & Up Next Calendar Strip**: Start 5m / 15m / 25m countdown timers (synced live into idle notch wings) and connect Apple Calendar (permission-gated) to see your next meeting with 1-click Google Meet / Zoom / Teams joining.
+- **Native Inline Live Voice Bar**: Real-time audio waveform, microphone mute toggle, screen-share toggle, live caption stream, and end button right inside the notch during Gemini Live Voice sessions.
 - **Multiple Saved Chat Threads & Search**: Persists up to 30 saved conversations locally in `0600` JSON (auto-migrated from v1 single-thread history) with an in-notch conversation switcher and live search bar.
 - **Live Voice Dictation (`⌥D`)**: Dictate questions or commands directly into the prompt bar using macOS Speech Recognition, with automatic submit after a brief silence.
 - **Drag-to-Select Screen Region (`⌥S`)**: Lasso any chart, button, paragraph, or UI element to ask Kite specifically about that region.
@@ -160,6 +162,7 @@ Kite is being built iteratively toward a full-featured visual cursor companion a
 - [x] **Milestone 5: Deeper Visual Companion & Multi-Step Autonomy** — Interactive step-by-step visual walkthrough callouts & directional arrows (`show_walkthrough`), inline Pause / Resume / Step-Through controls for multi-step runs, active browser tab URL awareness (with token sanitization), and smart multi-display notch/monitor adaptation
 - [x] **Milestone 6: Public Release Polish & Distribution** — Native macOS Sequoia Settings, 3-step first-run onboarding wizard, Launch at Login (`SMAppService`), per-workflow `⌥1`–`⌥9` hotkeys, app-aware quick chips, pop-out iOS-style Notch Chat with clickable slides, post-action visual verification, Spotify/Music/Messages/Browser-tab tools, GitHub update checker, and macOS 15 GitHub Actions CI
 - [x] **Milestone 7 (`v0.5.0-alpha`): Liquid Glass Notch Workspace & Power Features** — Hardware-merged Liquid Glass notch with `Chat`/`Tray`/`Media`/`Style` tabs, streaming Markdown & copyable code blocks, Dynamic Island live activity wings, drag-and-drop File Shelf, privacy-filtered Clipboard History with AI quick actions, multi-thread saved chat search, custom global shortcut recorder, and app-specific auto-modes
+- [x] **Milestone 8 (`v0.6.0-alpha`): Vision OCR, Quick Look, Focus Timer, Calendar, Live Voice Bar & Release CI** — Flicker-free true notch-to-window morph animation, offline Apple `Vision` OCR, native macOS `QLPreviewPanel` previews, pinned & searchable clipboard, Focus/Pomodoro countdown timer synced to idle notch wings, permission-gated `EventKit` Up Next strip with meeting join links, inline Live Voice bar with mute toggle, and tag-triggered GitHub Actions release workflow
 
 ### Up Next
 - [ ] **Future: Automated Notarization & Beta Stabilization**
@@ -179,11 +182,13 @@ Sources/
 └── Kite/
     ├── App/
     │   ├── AppDelegate.swift         # Menu bar item, single-instance guard, Edit menu, Settings window
-    │   ├── ClipboardHistoryService.swift # In-memory private clipboard history (skips concealed/password apps)
+    │   ├── ClipboardHistoryService.swift # In-memory history + 0600 pinned clips (skips password apps)
+    │   ├── FocusTimerService.swift   # Countdown / Pomodoro timer synced to idle notch wings
     │   ├── KiteCoordinator.swift     # Central state machine, cursor star, notch HUD, threads & auto-modes
     │   ├── LaunchAtLoginService.swift # Native SMAppService Launch at Login wrapper
     │   ├── MediaNowPlayingService.swift # On-demand Spotify & Apple Music Now Playing / controls
-    │   └── SmartContextSuggestions.swift # App-aware quick action suggestions
+    │   ├── SmartContextSuggestions.swift # App-aware quick action suggestions
+    │   └── UpNextCalendarService.swift # Permission-gated EventKit Up Next & meeting link detector
     ├── Auth/
     │   └── GoogleAuthManager.swift   # Keychain + 0600 fallback, Vertex AI OAuth, /v1beta/models discovery
     ├── Audio/
@@ -192,7 +197,8 @@ Sources/
     ├── Capture/
     │   ├── AccessibilityTreeService.swift  # Bounded AXUIElement tree walker & cursor hit-testing
     │   ├── BrowserContextService.swift     # Safe active-tab URL reader with sensitive query sanitization
-    │   └── ScreenContextService.swift      # ScreenCaptureKit capture, blackout shield, selected text
+    │   ├── ScreenContextService.swift      # ScreenCaptureKit capture, blackout shield, selected text
+    │   └── VisionOCRService.swift          # Offline Apple Vision text extraction (images & screen lasso)
     ├── Gemini/
     │   ├── GeminiComputerUseAgent.swift    # Smart Auto, Guide, Automate, SSE streaming & tool schemas
     │   └── GeminiLiveClient.swift          # BidiGenerateContent WebSocket client
@@ -214,6 +220,7 @@ Sources/
     │   ├── NotchTrayTabView.swift    # File Shelf & Private Clipboard UI with drag-out & AI actions
     │   ├── OnboardingView.swift      # 3-step first-run guided setup wizard
     │   ├── OverlayWindowController.swift   # Zero-redraw star window, live activity wings & notch HUD
+    │   ├── QuickLookPreviewController.swift # Native macOS QLPreviewPanel file preview controller
     │   ├── SettingsView.swift        # 5-tab Settings (General, Gemini, Memory, Shortcuts, Privacy)
     │   └── SparkleCompanionView.swift      # Cursor Kite Star, streaming cursor bubble, region lasso
     └── Updates/
@@ -239,7 +246,7 @@ To create clean release archives (Universal `arm64` + `x86_64` `.dmg`, `.zip`, a
 ./scripts/package-release.sh
 
 # Optionally specify a version tag or signing identity
-RELEASE_TAG="v0.5.0-alpha" CODESIGN_IDENTITY="Developer ID Application: ..." ./scripts/package-release.sh
+RELEASE_TAG="v0.6.0-alpha" CODESIGN_IDENTITY="Developer ID Application: ..." ./scripts/package-release.sh
 
 # Optionally notarize & staple with an Apple notarytool keychain profile
 NOTARY_PROFILE="kite-notary" ./scripts/package-release.sh

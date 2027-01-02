@@ -93,11 +93,16 @@ public struct NotchLiveActivityView: View {
 
     @ViewBuilder
     private func leftIndicator(for activity: NotchLiveActivity) -> some View {
-        if case .playing = activity {
+        switch activity {
+        case .playing:
             Image(systemName: "music.note")
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.white.opacity(0.86))
-        } else {
+        case .timer:
+            Image(systemName: "timer")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(GoogleGeminiPalette.yellow)
+        default:
             AnimatedGeminiSparkle(
                 state: sparkleState(for: activity),
                 audioLevel: coordinator.inputAudioLevel,
@@ -129,6 +134,10 @@ public struct NotchLiveActivityView: View {
                 .foregroundStyle(.white.opacity(0.86))
         case .speaking:
             LiveActivityWaveBars(color: .white.opacity(0.85), count: 3, active: true)
+        case .timer(let remaining, _):
+            Text(remaining)
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.90))
         case .playing:
             LiveActivityWaveBars(color: GoogleGeminiPalette.green, count: 3, active: true)
         }
@@ -144,7 +153,7 @@ public struct NotchLiveActivityView: View {
             return .acting(intent: intent)
         case .tour(_, _, let title):
             return .guiding(title)
-        case .speaking, .playing:
+        case .speaking, .timer, .playing:
             return .summoned
         }
     }
@@ -161,6 +170,8 @@ public struct NotchLiveActivityView: View {
             return "\(index)/\(total)"
         case .speaking:
             return "Speaking"
+        case .timer(let remaining, let label):
+            return "\(label) · \(remaining)"
         case .playing(let title, _):
             return title
         }

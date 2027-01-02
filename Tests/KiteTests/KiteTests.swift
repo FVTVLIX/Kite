@@ -1615,4 +1615,81 @@ final class KiteTests: XCTestCase {
         XCTAssertEqual(reloaded.entries.first?.text, "My shipping address")
         XCTAssertTrue(reloaded.entries.first?.isPinned == true)
     }
+
+    @MainActor
+    func testFocusTimerCountdownPauseResetAndLiveNotchActivity() {
+        let coord = KiteCoordinator()
+        let timer = coord.focusTimer
+        var completedLabel: String?
+        timer.onTimerCompleted = { label in
+            completedLabel = label
+        }
+
+        XCTAssertFalse(timer.isActive)
+        XCTAssertNil(coord.activeNotchLiveActivity)
+
+        timer.start(minutes: 1, label: "Deep Work")
+        XCTAssertTrue(timer.isActive)
+        XCTAssertEqual(timer.formattedRemaining, "01:00")
+        XCTAssertEqual(coord.activeNotchLiveActivity, .timer(remaining: "01:00", label: "Deep Work"))
+
+        timer.tick()
+        XCTAssertEqual(timer.formattedRemaining, "00:59")
+        XCTAssertEqual(coord.activeNotchLiveActivity, .timer(remaining: "00:59", label: "Deep Work"))
+
+        timer.togglePauseResume()
+        XCTAssertFalse(timer.isActive)
+        XCTAssertTrue(timer.isPaused)
+        XCTAssertNil(coord.activeNotchLiveActivity)
+
+        timer.togglePauseResume()
+        XCTAssertTrue(timer.isActive)
+        for _ in 0..<59 {
+            timer.tick()
+        }
+        XCTAssertEqual(timer.remainingSeconds, 0)
+        XCTAssertFalse(timer.isRunning)
+        XCTAssertEqual(completedLabel, "Deep Work")
+
+        timer.start(minutes: 5, label: "Break")
+        timer.reset()
+        XCTAssertEqual(timer.remainingSeconds, 0)
+        XCTAssertFalse(timer.isRunning)
+        XCTAssertNil(coord.activeNotchLiveActivity)
+    }
+
+    func testUpNextCalendarMeetingURLExtractionAndRelativeTime() {
+        let meet = UpNextCalendarService.extractMeetingURL(from: "Sync call: https://meet.google.com/abc-defg-hij tomorrow")
+        XCTAssertEqual(meet?.absoluteString, "https://meet.google.com/abc-defg-hij")
+
+        let zoom = UpNextCalendarService.extractMeetingURL(from: "Join Zoom https://us02web.zoom.us/j/123456789?pwd=xyz")
+        XCTAssertEqual(zoom?.host, "us02web.zoom.us")
+
+        let teams = UpNextCalendarService.extractMeetingURL(from: "https://teams.microsoft.com/l/meetup-join/19%3ameeting")
+        XCTAssertEqual(teams?.host, "teams.microsoft.com")
+
+        XCTAssertNil(UpNextCalendarService.extractMeetingURL(from: "Check docs at https://example.com/agenda"))
+        XCTAssertNil(UpNextCalendarService.extractMeetingURL(from: nil))
+
+        let now = Date()
+        let activeEvent = UpcomingEventSnapshot(
+            id: "1",
+            title: "Design Review",
+            startDate: now.addingTimeInterval(-120),
+            endDate: now.addingTimeInterval(1680),
+            calendarName: "Work",
+            joinURL: meet
+        )
+        XCTAssertEqual(activeEvent.relativeStartText(now: now), "Now")
+
+        let soonEvent = UpcomingEventSnapshot(
+            id: "2",
+            title: "Standup",
+            startDate: now.addingTimeInterval(900),
+            endDate: now.addingTimeInterval(2700),
+            calendarName: "Work",
+            joinURL: nil
+        )
+        XCTAssertEqual(soonEvent.relativeStartText(now: now), "In 15m")
+    }
 }

@@ -68,6 +68,7 @@ public final class KiteCoordinator: ObservableObject {
     @Published public var inputAudioLevel: Double = 0
     @Published public var outputAudioLevel: Double = 0
     @Published public var isLiveSessionActive: Bool = false
+    @Published public var isLiveMicMuted: Bool = false
     @Published public var isDictating: Bool = false
     @Published public var isLiveScreenShareEnabled: Bool = true
     @Published public var lastAssistantMessage: String = ""
@@ -176,6 +177,9 @@ public final class KiteCoordinator: ObservableObject {
         if isSpeakingReply {
             return .speaking
         }
+        if focusTimer.isActive {
+            return .timer(remaining: focusTimer.formattedRemaining, label: focusTimer.label)
+        }
         if let track = mediaService.snapshot, track.isPlaying {
             return .playing(title: track.title, artist: track.artist)
         }
@@ -191,6 +195,8 @@ public final class KiteCoordinator: ObservableObject {
     public let clipboardService: ClipboardHistoryService
     public let updateChecker = ReleaseUpdateChecker()
     public let mediaService = MediaNowPlayingService()
+    public let focusTimer = FocusTimerService()
+    public let calendarService = UpNextCalendarService()
     public let screenService = ScreenContextService()
     public let inputExecutor = DesktopInputExecutor()
     public let audioEngine = LiveAudioEngine()
@@ -291,6 +297,19 @@ public final class KiteCoordinator: ObservableObject {
 
         talkBackEngine.onSpeakingChanged = { [weak self] speaking in
             self?.isSpeakingReply = speaking
+        }
+
+        focusTimer.onTimerCompleted = { [weak self] label in
+            guard let self else { return }
+            if !Self.isRunningTests {
+                NSSound(named: "Glass")?.play()
+            }
+            self.performNotchHaptic(.generic)
+            self.cursorBubbleText = "\(label) complete!"
+            self.scheduleBubbleAutoHide(for: self.cursorBubbleText, isQuickActionCompletion: true)
+        }
+        if !Self.isRunningTests {
+            calendarService.checkAuthorizationStatus()
         }
 
         configureDictationCallbacks()
@@ -1823,11 +1842,22 @@ public final class KiteCoordinator: ObservableObject {
         }
     }
 
+    public func toggleLiveMicMuted() {
+        isLiveMicMuted.toggle()
+        audioEngine.isMuted = isLiveMicMuted
+        if isLiveMicMuted {
+            inputAudioLevel = 0
+        }
+        performNotchHaptic(.alignment)
+    }
+
     public func stopLiveSession() {
         screenService.stopLiveFrameStream()
         audioEngine.stop()
+        audioEngine.isMuted = false
         liveClient.disconnect()
         isLiveSessionActive = false
+        isLiveMicMuted = false
         inputAudioLevel = 0
         outputAudioLevel = 0
         if isSummoned {

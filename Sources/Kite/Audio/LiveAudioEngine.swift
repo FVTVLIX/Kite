@@ -26,6 +26,24 @@ public final class LiveAudioEngine: @unchecked Sendable {
 
     private var isCapturing = false
     private var isOutputRunning = false
+    private let muteLock = NSLock()
+    private var _isMuted = false
+
+    public var isMuted: Bool {
+        get {
+            muteLock.lock()
+            defer { muteLock.unlock() }
+            return _isMuted
+        }
+        set {
+            muteLock.lock()
+            _isMuted = newValue
+            muteLock.unlock()
+            if newValue {
+                onInputLevel?(0)
+            }
+        }
+    }
 
     public var onAudioChunk: (@Sendable (Data) -> Void)?
     public var onInputLevel: (@Sendable (Float) -> Void)?
@@ -161,6 +179,10 @@ public final class LiveAudioEngine: @unchecked Sendable {
 
             let byteCount = Int(outBuffer.frameLength) * MemoryLayout<Int16>.size
             let chunk = Data(bytes: channelData, count: byteCount)
+            if self.isMuted {
+                self.onInputLevel?(0)
+                return
+            }
             let level = Self.computePCM16Level(chunk)
             self.onInputLevel?(level)
             self.onAudioChunk?(chunk)

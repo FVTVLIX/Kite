@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_CONFIG="${1:-release}"
 APP_NAME="Kite"
-APP_VERSION="${APP_VERSION:-0.5.0}"
+APP_VERSION="${APP_VERSION:-0.6.0}"
 APP_BUILD="${APP_BUILD:-1}"
 APP_BUNDLE="${INSTALL_DIR:-$HOME/Applications}/${APP_NAME}.app"
 ENTITLEMENTS_PATH="$ROOT_DIR/scripts/Kite.entitlements"
@@ -77,6 +77,10 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <string>Kite captures your screen so it can understand your active workspace, highlight elements, and automate tasks.</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>Kite interacts with macOS apps (Notes, Reminders, Calendar, Mail, Finder) when you ask it to perform actions.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>Kite shows your next upcoming meeting in the Notch Today strip when you enable Calendar access.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Kite shows your next upcoming meeting and meeting join link in the Notch Today strip when you enable Calendar access.</string>
 </dict>
 </plist>
 PLIST

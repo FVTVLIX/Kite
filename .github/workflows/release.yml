@@ -1,0 +1,108 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag to build & publish (e.g. v0.6.0-alpha)'
+        required: true
+        type: string
+
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  package-and-release:
+    name: Build Universal DMG/ZIP & Publish Release
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve Release Tag & Version
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag_name }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          CLEAN_VER="${TAG#v}"
+          APP_VER="${CLEAN_VER%%-*}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${APP_VER}" >> "$GITHUB_OUTPUT"
+          if [[ "$TAG" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run Unit Tests
+        run: swift test
+
+      - name: Import Optional Developer ID Certificate
+        id: signing
+        env:
+          APPLE_CERT_BASE64: ${{ secrets.APPLE_CERT_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
+        run: |
+          if [[ -n "$APPLE_CERT_BASE64" && -n "$APPLE_CERT_PASSWORD" && -n "$CODESIGN_IDENTITY" ]]; then
+            KC_PASS="${KEYCHAIN_PASSWORD:-kite-ci-keychain}"
+            KEYCHAIN_PATH="$RUNNER_TEMP/kite-signing.keychain-db"
+            echo "$APPLE_CERT_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security create-keychain -p "$KC_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KC_PASS" "$KEYCHAIN_PATH"
+            security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+            echo "identity=${CODESIGN_IDENTITY}" >> "$GITHUB_OUTPUT"
+          else
+            echo "No Developer ID secrets configured — using ad-hoc signing."
+            echo "identity=-" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package Universal Release Artifacts
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          CODESIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
+        run: |
+          if [[ -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_PASSWORD" && "$CODESIGN_IDENTITY" != "-" ]]; then
+            xcrun notarytool store-credentials "kite-notary" \
+              --apple-id "$APPLE_ID" \
+              --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD"
+            export NOTARY_PROFILE="kite-notary"
+          fi
+          UNIVERSAL=1 \
+          APP_VERSION="${{ steps.meta.outputs.version }}" \
+          RELEASE_TAG="${{ steps.meta.outputs.tag }}" \
+            ./scripts/package-release.sh
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          PRERELEASE_FLAG=""
+          if [[ "${{ steps.meta.outputs.prerelease }}" == "true" ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          gh release create "$TAG" \
+            "dist/Kite-${TAG}-macos.dmg" \
+            "dist/Kite-${TAG}-macos.zip" \
+            "dist/SHA256SUMS.txt" \
+            --title "Kite ${TAG}" \
+            --generate-notes \
+            $PRERELEASE_FLAG

@@ -212,7 +212,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             .store(in: &cancellables)
 
         // Sync tiny starWindow vs expanded bubble, compact live notch wings & on-demand full-screen overlay
-        Publishers.MergeMany(
+        let syncTriggers: [AnyPublisher<Void, Never>] = [
             coordinator.$state.map { _ in () }.eraseToAnyPublisher(),
             coordinator.$cursorBubbleText.map(\.isEmpty).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             coordinator.$annotations.map(\.isEmpty).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
@@ -223,8 +223,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             coordinator.$activeAutomationStep.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             coordinator.$settings.map(\.showCursorSpeechBubble).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             coordinator.$settings.map(\.enableLiveNotchActivity).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
-            coordinator.mediaService.$snapshot.removeDuplicates().map { _ in () }.eraseToAnyPublisher()
-        )
+            coordinator.mediaService.$snapshot.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            coordinator.focusTimer.$remainingSeconds.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            coordinator.focusTimer.$isRunning.removeDuplicates().map { _ in () }.eraseToAnyPublisher()
+        ]
+        Publishers.MergeMany(syncTriggers)
         .receive(on: RunLoop.main)
         .sink { [weak self] in
             self?.overlayController?.syncDynamicWindows()

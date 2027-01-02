@@ -43,7 +43,7 @@ public struct KiteHUDView: View {
         case .tray:
             return 316
         case .media:
-            return 264
+            return 356
         case .studio:
             return 372
         case .chat:
@@ -652,6 +652,13 @@ public struct KiteHUDView: View {
                 .padding(.bottom, 6)
             }
 
+            // Inline Live Voice Bar (waveform, mute, screen-share & end controls)
+            if coordinator.isLiveSessionActive {
+                liveVoiceControlBar
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 4)
+            }
+
             // Removable Attachment Chips (from Drag-and-Drop onto Notch)
             if !coordinator.pendingAttachments.isEmpty {
                 pendingAttachmentsStrip
@@ -932,10 +939,89 @@ public struct KiteHUDView: View {
 
     // MARK: - TAB 2: Native macOS Media & Quick Actions
 
+    private var liveVoiceControlBar: some View {
+        let level = coordinator.isLiveMicMuted ? 0.0 : max(coordinator.inputAudioLevel, coordinator.outputAudioLevel)
+        let activeColor = coordinator.outputAudioLevel > coordinator.inputAudioLevel
+            ? GoogleGeminiPalette.green
+            : GoogleGeminiPalette.blue
+        return HStack(spacing: 9) {
+            LiveVoiceInlineWaveform(
+                level: level,
+                color: coordinator.isLiveMicMuted ? .white.opacity(0.32) : activeColor,
+                active: !coordinator.isLiveMicMuted
+            )
+
+            Text(
+                coordinator.isLiveMicMuted
+                    ? "Mic muted"
+                    : (coordinator.liveInputCaption.isEmpty ? "Live Voice active" : coordinator.liveInputCaption)
+            )
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(.white.opacity(0.88))
+            .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            Button {
+                coordinator.toggleLiveMicMuted()
+            } label: {
+                Image(systemName: coordinator.isLiveMicMuted ? "mic.slash.fill" : "mic.fill")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(coordinator.isLiveMicMuted ? GoogleGeminiPalette.yellow : .white.opacity(0.82))
+            }
+            .buttonStyle(NativeToolbarIconButtonStyle(
+                size: 24,
+                isActive: coordinator.isLiveMicMuted,
+                activeTint: GoogleGeminiPalette.yellow
+            ))
+            .help(coordinator.isLiveMicMuted ? "Unmute Microphone" : "Mute Microphone")
+
+            Button {
+                coordinator.performNotchHaptic(.alignment)
+                coordinator.toggleLiveScreenShare()
+            } label: {
+                Image(systemName: coordinator.isLiveScreenShareEnabled ? "eye.fill" : "eye.slash")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(coordinator.isLiveScreenShareEnabled ? accentColor : .white.opacity(0.58))
+            }
+            .buttonStyle(NativeToolbarIconButtonStyle(
+                size: 24,
+                isActive: coordinator.isLiveScreenShareEnabled,
+                activeTint: accentColor
+            ))
+            .help(coordinator.isLiveScreenShareEnabled ? "Pause Screen Share" : "Share Screen")
+
+            Button {
+                coordinator.performNotchHaptic(.generic)
+                coordinator.stopLiveSession()
+            } label: {
+                Image(systemName: "phone.down.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 22)
+                    .background(Capsule().fill(GoogleGeminiPalette.red.opacity(0.86)))
+            }
+            .buttonStyle(.plain)
+            .help("End Live Voice")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(activeColor.opacity(0.10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(activeColor.opacity(0.28), lineWidth: 0.65)
+                )
+        )
+    }
+
     private var mediaTabSurface: some View {
         NotchMediaTabView(
             coordinator: coordinator,
             mediaService: coordinator.mediaService,
+            focusTimer: coordinator.focusTimer,
+            calendarService: coordinator.calendarService,
             accentColor: accentColor
         )
     }
@@ -2037,14 +2123,24 @@ public struct NotchIslandShape: InsettableShape {
 private struct NotchMediaTabView: View {
     @ObservedObject var coordinator: KiteCoordinator
     @ObservedObject var mediaService: MediaNowPlayingService
+    @ObservedObject var focusTimer: FocusTimerService
+    @ObservedObject var calendarService: UpNextCalendarService
     let accentColor: Color
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             // Native macOS Now Playing Widget
             nowPlayingRow
                 .padding(.horizontal, 14)
-                .padding(.top, 6)
+                .padding(.top, 5)
+
+            // Focus / Pomodoro Countdown Timer (syncs live into idle notch wings!)
+            focusTimerRow
+                .padding(.horizontal, 14)
+
+            // Up Next Calendar Event Strip (permission-gated)
+            upNextCalendarRow
+                .padding(.horizontal, 14)
 
             // Clean Spotlight-Style Action & Workflow List
             VStack(spacing: 0) {
@@ -2057,7 +2153,7 @@ private struct NotchMediaTabView: View {
                     coordinator.selectNotchTab(.chat)
                     coordinator.beginRegionSelect()
                 }
-                ForEach(coordinator.memoryStore.workflows.prefix(2)) { wf in
+                ForEach(coordinator.memoryStore.workflows.prefix(1)) { wf in
                     rowLine
                     actionListRow(icon: "bolt", title: wf.name, shortcut: "/\(wf.trigger)") {
                         coordinator.selectNotchTab(.chat)
@@ -2079,7 +2175,170 @@ private struct NotchMediaTabView: View {
         }
         .onAppear {
             mediaService.refresh()
+            calendarService.refresh()
         }
+    }
+
+    private var focusTimerRow: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.14), lineWidth: 2)
+                    .frame(width: 24, height: 24)
+                if focusTimer.totalSeconds > 0 {
+                    Circle()
+                        .trim(from: 0, to: CGFloat(focusTimer.progress))
+                        .stroke(GoogleGeminiPalette.yellow, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: 24, height: 24)
+                }
+                Image(systemName: "timer")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(focusTimer.isActive ? GoogleGeminiPalette.yellow : .white.opacity(0.75))
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(focusTimer.remainingSeconds > 0 ? focusTimer.formattedRemaining : "Focus Timer")
+                    .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.94))
+                Text(
+                    focusTimer.isActive
+                        ? "\(focusTimer.label) · Running"
+                        : (focusTimer.isPaused ? "\(focusTimer.label) · Paused" : "Shows live in idle notch")
+                )
+                .font(.system(size: 10.5))
+                .foregroundStyle(.white.opacity(0.48))
+                .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            if focusTimer.remainingSeconds > 0 {
+                HStack(spacing: 4) {
+                    Button {
+                        coordinator.performNotchHaptic(.alignment)
+                        focusTimer.togglePauseResume()
+                    } label: {
+                        Image(systemName: focusTimer.isRunning ? "pause.fill" : "play.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(NativeToolbarIconButtonStyle(size: 24))
+                    .help(focusTimer.isRunning ? "Pause Timer" : "Resume Timer")
+
+                    Button {
+                        coordinator.performNotchHaptic(.alignment)
+                        focusTimer.reset()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    .buttonStyle(NativeToolbarIconButtonStyle(size: 24))
+                    .help("Reset Timer")
+                }
+            } else {
+                HStack(spacing: 4) {
+                    ForEach([5, 15, 25], id: \.self) { mins in
+                        Button("\(mins)m") {
+                            coordinator.performNotchHaptic(.alignment)
+                            focusTimer.start(minutes: mins, label: mins == 5 ? "Break" : "Focus")
+                        }
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.86))
+                        .padding(.horizontal, 7.5)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color.white.opacity(0.10))
+                        )
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.white.opacity(0.06))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.5)
+                )
+        )
+    }
+
+    private var upNextCalendarRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "calendar")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(calendarService.nextEvent != nil ? accentColor : .white.opacity(0.65))
+                .frame(width: 24, height: 24)
+
+            if !calendarService.authorizationGranted {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Up Next")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.88))
+                    Text("Connect Calendar for meetings")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.white.opacity(0.46))
+                }
+                Spacer(minLength: 6)
+                Button("Enable") {
+                    coordinator.performNotchHaptic(.alignment)
+                    calendarService.requestAccessAndRefresh()
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(accentColor)
+                .buttonStyle(.plain)
+            } else if let event = calendarService.nextEvent {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(event.title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.94))
+                        .lineLimit(1)
+                    Text("\(event.relativeStartText()) · \(event.calendarName)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.white.opacity(0.48))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if let url = event.joinURL {
+                    Button("Join") {
+                        coordinator.performNotchHaptic(.generic)
+                        NSWorkspace.shared.open(url)
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule(style: .continuous).fill(accentColor))
+                    .buttonStyle(.plain)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Up Next")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.84))
+                    Text("No events in the next 4 hours")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+                Spacer(minLength: 6)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.white.opacity(0.06))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.5)
+                )
+        )
     }
 
     private var rowLine: some View {
@@ -2236,6 +2495,33 @@ private struct AnimatedNotchSpectrumBars: View {
                 }
             }
             .frame(height: 22, alignment: .bottom)
+        }
+    }
+}
+
+private struct LiveVoiceInlineWaveform: View {
+    let level: Double
+    let color: Color
+    let active: Bool
+
+    private func barHeight(index: Int, time: TimeInterval) -> CGFloat {
+        guard active else { return 4 }
+        let baseWave = 0.5 + 0.5 * sin(time * (4.8 + Double(index) * 0.85) + Double(index) * 1.1)
+        let amp = max(0.18, min(1.0, level * 1.25))
+        return CGFloat(4.0 + 11.0 * baseWave * amp)
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !active)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .center, spacing: 2.5) {
+                ForEach(0..<5, id: \.self) { idx in
+                    Capsule(style: .continuous)
+                        .fill(color)
+                        .frame(width: 2.5, height: barHeight(index: idx, time: t))
+                }
+            }
+            .frame(width: 24, height: 16)
         }
     }
 }

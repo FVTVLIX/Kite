@@ -57,6 +57,7 @@ public enum NotchLiveActivity: Equatable, Sendable {
     case acting(step: Int, intent: String)
     case tour(index: Int, total: Int, title: String)
     case speaking
+    case timer(remaining: String, label: String)
     case playing(title: String, artist: String)
 }
 

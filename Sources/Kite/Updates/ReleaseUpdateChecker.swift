@@ -36,7 +36,7 @@ public enum UpdateCheckStatus: Equatable, Sendable {
 /// Pure-Swift, zero-dependency GitHub Releases update checker for Kite.
 public final class ReleaseUpdateChecker: @unchecked Sendable {
     public static let defaultRepo = "FVTVLIX/Kite"
-    public static let fallbackAppVersion = "0.5.0-alpha"
+    public static let fallbackAppVersion = "0.6.0-alpha"
 
     private let repo: String
     private let urlSession: URLSession
