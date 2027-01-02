@@ -202,13 +202,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
-        // Sync tiny starWindow vs expanded bubble & on-demand full-screen overlay ONLY when relevant state changes
+        // Sync tiny starWindow vs expanded bubble, compact live notch wings & on-demand full-screen overlay
         Publishers.MergeMany(
             coordinator.$state.map { _ in () }.eraseToAnyPublisher(),
             coordinator.$cursorBubbleText.map(\.isEmpty).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             coordinator.$annotations.map(\.isEmpty).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             coordinator.$isDictating.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
-            coordinator.$settings.map(\.showCursorSpeechBubble).removeDuplicates().map { _ in () }.eraseToAnyPublisher()
+            coordinator.$isSpeakingReply.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            coordinator.$isGuidedTourActive.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            coordinator.$isLiveSessionActive.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            coordinator.$activeAutomationStep.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            coordinator.$settings.map(\.showCursorSpeechBubble).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            coordinator.$settings.map(\.enableLiveNotchActivity).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            coordinator.mediaService.$snapshot.removeDuplicates().map { _ in () }.eraseToAnyPublisher()
         )
         .receive(on: RunLoop.main)
         .sink { [weak self] in

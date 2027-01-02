@@ -50,6 +50,15 @@ public enum NotchPresentation: String, Equatable, Sendable {
     case expanded
 }
 
+public enum NotchLiveActivity: Equatable, Sendable {
+    case listening
+    case thinking(String)
+    case acting(step: Int, intent: String)
+    case tour(index: Int, total: Int, title: String)
+    case speaking
+    case playing(title: String, artist: String)
+}
+
 public enum NotchGlassStyle: String, CaseIterable, Identifiable, Codable, Sendable {
     case liquidClear = "Liquid Clear"
     case liquidGlass = "Liquid Glass"
@@ -223,6 +232,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var notchSize: NotchSizePreset = .standard
     public var notchAnimationStyle: NotchAnimationStyle = .bouncy
     public var enableNotchHaptics: Bool = true
+    public var enableLiveNotchActivity: Bool = true
     public var enableLocalMemory: Bool = true
     public var hasCompletedOnboarding: Bool = false
 
@@ -269,6 +279,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         notchSize = (try? c.decodeIfPresent(NotchSizePreset.self, forKey: .notchSize)) ?? defaults.notchSize
         notchAnimationStyle = (try? c.decodeIfPresent(NotchAnimationStyle.self, forKey: .notchAnimationStyle)) ?? defaults.notchAnimationStyle
         enableNotchHaptics = try c.decodeIfPresent(Bool.self, forKey: .enableNotchHaptics) ?? defaults.enableNotchHaptics
+        enableLiveNotchActivity = try c.decodeIfPresent(Bool.self, forKey: .enableLiveNotchActivity) ?? defaults.enableLiveNotchActivity
         enableLocalMemory = try c.decodeIfPresent(Bool.self, forKey: .enableLocalMemory) ?? defaults.enableLocalMemory
         hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? defaults.hasCompletedOnboarding
         redactedBundleIDs = try c.decodeIfPresent([String].self, forKey: .redactedBundleIDs) ?? defaults.redactedBundleIDs

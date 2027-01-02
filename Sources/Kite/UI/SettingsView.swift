@@ -272,6 +272,7 @@ public struct SettingsView: View {
                         Text(anim.rawValue).tag(anim)
                     }
                 }
+                Toggle("Show live activity wings in idle notch", isOn: $coordinator.settings.enableLiveNotchActivity)
                 Toggle("Trackpad haptic feedback on notch", isOn: $coordinator.settings.enableNotchHaptics)
             }
 

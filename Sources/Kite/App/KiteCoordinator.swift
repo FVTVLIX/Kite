@@ -147,6 +147,37 @@ public final class KiteCoordinator: ObservableObject {
         return false
     }
 
+    public var activeNotchLiveActivity: NotchLiveActivity? {
+        guard settings.enableLiveNotchActivity,
+              notchPresentation == .hidden,
+              !isSelectingRegion else {
+            return nil
+        }
+        if isDictating || state == .listening || isLiveSessionActive {
+            return .listening
+        }
+        if case .acting(let intent) = state {
+            return .acting(step: max(1, activeAutomationStep), intent: intent)
+        }
+        if isGuidedTourActive {
+            return .tour(
+                index: guidedTourIndex + 1,
+                total: max(1, guidedTourTotal),
+                title: guidedTourCurrentTitle
+            )
+        }
+        if case .thinking(let detail) = state {
+            return .thinking(detail)
+        }
+        if isSpeakingReply {
+            return .speaking
+        }
+        if let track = mediaService.snapshot, track.isPlaying {
+            return .playing(title: track.title, artist: track.artist)
+        }
+        return nil
+    }
+
     // MARK: - Services
 
     public let authManager = GoogleAuthManager()

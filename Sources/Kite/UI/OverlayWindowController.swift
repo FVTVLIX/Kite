@@ -29,7 +29,7 @@ final class KiteFloatingPanel: NSPanel {
 }
 
 /// Hosting view that accepts first-mouse clicks even while the notch panel is passively peeking.
-private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
     }
@@ -43,6 +43,8 @@ public final class NotchWindowMetrics: ObservableObject {
     @Published public var notchCutoutWidth: CGFloat = 216
     /// Drives the bouncy Dynamic Island SwiftUI spring bloom/tuck animation inside `KiteHUDView`.
     @Published public var isPresented: Bool = false
+    /// Drives the compact idle notch wings expand/retract animation inside `NotchLiveActivityView`.
+    @Published public var isLiveActivityVisible: Bool = false
 
     public init() {}
 }
@@ -63,10 +65,12 @@ public final class OverlayWindowController {
 
     private var overlayWindow: NSWindow?
     private var hudPanel: KiteFloatingPanel?
+    private var liveActivityPanel: NSPanel?
     private let notchMetrics = NotchWindowMetrics()
     private var currentNotchPresentation: NotchPresentation = .hidden
     private var hideOrderOutTask: Task<Void, Never>?
     private var presentAnimationTask: Task<Void, Never>?
+    private var liveActivityHideTask: Task<Void, Never>?
     private let coordinator: KiteCoordinator
     private let onOpenSettings: () -> Void
 
@@ -167,6 +171,9 @@ public final class OverlayWindowController {
             overlayWindow?.ignoresMouseEvents = true
             overlayWindow?.orderOut(nil)
         }
+
+        // 3. Compact idle notch live activity wings (hidden immediately when main HUD or region select is active)
+        syncLiveActivityWindow()
     }
 
     // MARK: - 3-State Dynamic Notch Presentation (.hidden / .peeking / .expanded)
@@ -218,6 +225,7 @@ public final class OverlayWindowController {
         if active {
             starWindow?.orderOut(nil)
             hudPanel?.orderOut(nil)
+            syncLiveActivityWindow()
             overlayWindow?.level = .screenSaver
             NSApp.activate(ignoringOtherApps: true)
             overlayWindow?.makeKeyAndOrderFront(nil)
@@ -491,6 +499,110 @@ public final class OverlayWindowController {
         }
     }
 
+    private func ensureLiveActivityPanel(on screen: NSScreen) {
+        guard liveActivityPanel == nil else { return }
+        let frame = computedLiveActivityFrame(on: screen)
+        let panel = NSPanel(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.alphaValue = 0
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        let hosting = FirstMouseHostingView(
+            rootView: NotchLiveActivityView(
+                coordinator: coordinator,
+                notchMetrics: notchMetrics
+            )
+        )
+        hosting.sizingOptions = []
+        hosting.safeAreaRegions = []
+        hosting.autoresizingMask = [.width, .height]
+        panel.contentView = hosting
+        panel.contentView?.layoutSubtreeIfNeeded()
+        self.liveActivityPanel = panel
+    }
+
+    private func computedLiveActivityFrame(on screen: NSScreen) -> NSRect {
+        if notchMetrics.hasPhysicalNotch {
+            let width = notchMetrics.notchCutoutWidth + 116 + 20
+            let height = max(32, notchMetrics.notchHeight)
+            return NSRect(
+                x: round(screen.frame.midX - width / 2),
+                y: screen.frame.maxY - height,
+                width: width,
+                height: height
+            )
+        } else {
+            let width: CGFloat = 228
+            let height: CGFloat = 30
+            return NSRect(
+                x: round(screen.frame.midX - width / 2),
+                y: screen.visibleFrame.maxY - height - 4,
+                width: width,
+                height: height
+            )
+        }
+    }
+
+    private func syncLiveActivityWindow() {
+        let shouldShow = coordinator.activeNotchLiveActivity != nil
+            && currentNotchPresentation == .hidden
+            && !coordinator.isSelectingRegion
+
+        guard !NSScreen.screens.isEmpty else {
+            notchMetrics.isLiveActivityVisible = shouldShow
+            return
+        }
+
+        if shouldShow {
+            liveActivityHideTask?.cancel()
+            liveActivityHideTask = nil
+            let screen = targetScreen()
+            updateNotchMetrics(for: screen)
+            ensureLiveActivityPanel(on: screen)
+            guard let panel = liveActivityPanel else { return }
+            panel.level = notchMetrics.hasPhysicalNotch
+                ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)
+                : .statusBar
+            let targetFrame = computedLiveActivityFrame(on: screen)
+            if panel.frame != targetFrame {
+                panel.setFrame(targetFrame, display: false)
+            }
+            panel.alphaValue = 1
+            if !panel.isVisible {
+                panel.orderFrontRegardless()
+            }
+            notchMetrics.isLiveActivityVisible = true
+        } else {
+            notchMetrics.isLiveActivityVisible = false
+            if currentNotchPresentation != .hidden || coordinator.isSelectingRegion {
+                liveActivityHideTask?.cancel()
+                liveActivityHideTask = nil
+                liveActivityPanel?.alphaValue = 0
+                liveActivityPanel?.orderOut(nil)
+            } else if liveActivityPanel?.isVisible == true {
+                liveActivityHideTask?.cancel()
+                liveActivityHideTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 220_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    let stillInactive = self.coordinator.activeNotchLiveActivity == nil
+                        || self.currentNotchPresentation != .hidden
+                        || self.coordinator.isSelectingRegion
+                    if stillInactive {
+                        self.liveActivityPanel?.alphaValue = 0
+                        self.liveActivityPanel?.orderOut(nil)
+                    }
+                }
+            }
+        }
+    }
+
     public func repositionHUDForSettingsChange() {
         guard currentNotchPresentation != .hidden, hudPanel != nil else { return }
         let screen = targetScreen()
@@ -513,5 +625,9 @@ public final class OverlayWindowController {
 
     public var debugHUDPanelAlpha: CGFloat? {
         hudPanel?.alphaValue
+    }
+
+    public var debugLiveActivityVisible: Bool {
+        notchMetrics.isLiveActivityVisible
     }
 }

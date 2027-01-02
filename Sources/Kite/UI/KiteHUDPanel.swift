@@ -41,7 +41,7 @@ public struct KiteHUDView: View {
         case .media:
             return 264
         case .studio:
-            return 344
+            return 372
         case .chat:
             let extraControls: CGFloat = (hasInlineControlCards ? 52 : 0) + (hasAttachments ? 32 : 0)
             if messages.isEmpty {
@@ -50,7 +50,8 @@ public struct KiteHUDView: View {
             let msgCount = messages.count
             let slideCount = messages.reduce(0) { $0 + $1.tourStops.count + $1.walkthroughSteps.count }
             let textChars = messages.reduce(0) { $0 + $1.text.count }
-            let estimated = CGFloat(198 + msgCount * 46 + slideCount * 50 + min(140, textChars / 9))
+            let hasCodeBlocks = messages.contains { $0.text.contains("```") }
+            let estimated = CGFloat(198 + msgCount * 46 + slideCount * 50 + min(140, textChars / 9) + (hasCodeBlocks ? 44 : 0))
             return min(sizePreset.maxChatHeight, max(288, estimated + extraControls))
         }
     }
@@ -823,11 +824,18 @@ public struct KiteHUDView: View {
                 }
                 rowSeparator
 
-                // Row 7: Cursor Bubble · Voice · Haptics compact native toggles
-                HStack(spacing: 16) {
-                    compactSwitch("Cursor bubble", isOn: $coordinator.settings.showCursorSpeechBubble)
-                    compactSwitch("Speak replies", isOn: $coordinator.settings.speakResponsesAloud)
-                    compactSwitch("Haptics", isOn: $coordinator.settings.enableNotchHaptics)
+                // Row 7: Cursor Bubble · Live Notch · Speak Replies · Haptics compact native toggles
+                VStack(spacing: 8) {
+                    HStack(spacing: 16) {
+                        compactSwitch("Cursor bubble", isOn: $coordinator.settings.showCursorSpeechBubble)
+                        Spacer(minLength: 8)
+                        compactSwitch("Live notch", isOn: $coordinator.settings.enableLiveNotchActivity)
+                    }
+                    HStack(spacing: 16) {
+                        compactSwitch("Speak replies", isOn: $coordinator.settings.speakResponsesAloud)
+                        Spacer(minLength: 8)
+                        compactSwitch("Haptics", isOn: $coordinator.settings.enableNotchHaptics)
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
@@ -1101,12 +1109,7 @@ public struct KiteHUDView: View {
             VStack(alignment: .leading, spacing: 5) {
                 VStack(alignment: .leading, spacing: 8) {
                     if !msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(msg.text)
-                            .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(.white.opacity(0.95))
-                            .lineSpacing(2.2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
+                        MarkdownMessageView(text: msg.text, accentColor: accentColor)
                     }
 
                     if let rect = msg.highlightRect, msg.tourStops.isEmpty, msg.walkthroughSteps.isEmpty {

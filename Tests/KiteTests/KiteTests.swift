@@ -1159,4 +1159,114 @@ final class KiteTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempURL.path))
         XCTAssertTrue(ChatHistoryStore(storageURL: tempURL).load().isEmpty)
     }
+
+    func testMarkdownMessageParserHandlesHeadingsListsCodeBlocksAndStreamingFence() {
+        let richSample = """
+        # Title
+        ## Subtitle
+
+        Check **bold** and `inline`.
+
+        - bullet
+        * bullet2
+        1. first
+        2. second
+        > quoted note
+
+        ```swift
+        let x = 1
+        print(x)
+        ```
+        """
+
+        let blocks = MarkdownMessageParser.parse(richSample)
+        XCTAssertEqual(blocks, [
+            .heading(id: 0, level: 1, text: "Title"),
+            .heading(id: 1, level: 2, text: "Subtitle"),
+            .paragraph(id: 2, text: "Check **bold** and `inline`."),
+            .bulletItem(id: 3, text: "bullet"),
+            .bulletItem(id: 4, text: "bullet2"),
+            .numberedItem(id: 5, number: "1", text: "first"),
+            .numberedItem(id: 6, number: "2", text: "second"),
+            .blockquote(id: 7, text: "quoted note"),
+            .codeBlock(id: 8, language: "swift", code: "let x = 1\nprint(x)")
+        ])
+
+        let streamingSample = "Here is code:\n```python\ndef hi():\n    return 42"
+        let streamingBlocks = MarkdownMessageParser.parse(streamingSample)
+        XCTAssertEqual(streamingBlocks, [
+            .paragraph(id: 0, text: "Here is code:"),
+            .codeBlock(id: 1, language: "python", code: "def hi():\n    return 42")
+        ])
+    }
+
+    @MainActor
+    func testNotchLiveActivityDerivationAndWindowVisibility() {
+        let coord = KiteCoordinator()
+        let controller = OverlayWindowController(coordinator: coord, onOpenSettings: {})
+
+        // Dormant & hidden -> no live activity
+        XCTAssertEqual(coord.notchPresentation, .hidden)
+        XCTAssertNil(coord.activeNotchLiveActivity)
+        controller.syncDynamicWindows()
+        XCTAssertFalse(controller.debugLiveActivityVisible)
+
+        // Thinking while hidden -> live activity visible
+        coord.state = .thinking("Analyzing…")
+        XCTAssertEqual(coord.activeNotchLiveActivity, .thinking("Analyzing…"))
+        controller.syncDynamicWindows()
+        XCTAssertTrue(controller.debugLiveActivityVisible)
+
+        // Dictating takes priority as .listening
+        coord.isDictating = true
+        XCTAssertEqual(coord.activeNotchLiveActivity, .listening)
+        coord.isDictating = false
+
+        // Acting reports step count
+        coord.activeAutomationStep = 2
+        coord.state = .acting(intent: "Click Save")
+        XCTAssertEqual(coord.activeNotchLiveActivity, .acting(step: 2, intent: "Click Save"))
+
+        // Guided tour reports 1-based index/total
+        coord.state = .guiding("Touring")
+        coord.isGuidedTourActive = true
+        coord.guidedTourIndex = 1
+        coord.guidedTourTotal = 4
+        coord.guidedTourCurrentTitle = "Toolbar"
+        XCTAssertEqual(coord.activeNotchLiveActivity, .tour(index: 2, total: 4, title: "Toolbar"))
+        coord.isGuidedTourActive = false
+
+        // Speaking state
+        coord.state = .summoned
+        coord.isSpeakingReply = true
+        XCTAssertEqual(coord.activeNotchLiveActivity, .speaking)
+        coord.isSpeakingReply = false
+
+        // Opening notch (peeking / expanded) immediately suppresses live activity wings
+        coord.state = .thinking("Working")
+        coord.notchPresentation = .peeking
+        XCTAssertNil(coord.activeNotchLiveActivity)
+        controller.setNotchPresentation(.peeking)
+        XCTAssertFalse(controller.debugLiveActivityVisible)
+
+        coord.notchPresentation = .expanded
+        XCTAssertNil(coord.activeNotchLiveActivity)
+        controller.setNotchPresentation(.expanded)
+        XCTAssertFalse(controller.debugLiveActivityVisible)
+
+        // Disabling setting suppresses live activity even when hidden & thinking
+        coord.notchPresentation = .hidden
+        controller.setNotchPresentation(.hidden)
+        coord.settings.enableLiveNotchActivity = false
+        XCTAssertNil(coord.activeNotchLiveActivity)
+        controller.syncDynamicWindows()
+        XCTAssertFalse(controller.debugLiveActivityVisible)
+
+        // Back to dormant -> hidden
+        coord.settings.enableLiveNotchActivity = true
+        coord.state = .dormant
+        XCTAssertNil(coord.activeNotchLiveActivity)
+        controller.syncDynamicWindows()
+        XCTAssertFalse(controller.debugLiveActivityVisible)
+    }
 }
