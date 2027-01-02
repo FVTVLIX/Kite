@@ -248,7 +248,6 @@ public struct SettingsView: View {
                 Toggle("Show streaming cursor bubble", isOn: $coordinator.settings.showCursorSpeechBubble)
                 Toggle("Hover into top notch to open Kite", isOn: $coordinator.settings.enableNotchHoverPeek)
                 Toggle("Auto-hide notch when cursor leaves", isOn: $coordinator.settings.autoHideOnHoverLeave)
-                Toggle("Wiggle cursor to summon notch bar", isOn: $coordinator.settings.enableCursorShakeSummon)
                 Toggle("Speak replies aloud", isOn: $coordinator.settings.speakResponsesAloud)
             }
 

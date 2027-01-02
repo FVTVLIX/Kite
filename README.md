@@ -80,8 +80,7 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
 | **`⌥1` – `⌥9`** | Run any custom saved workflow bound to that shortcut in Settings → Memory |
 | **`Esc`** | Dismiss active bubble/highlight (press again to hide the notch bar; cursor Kite Star stays visible) |
 | **`⌥Esc`** | Emergency kill switch — immediately stops active automation or voice sessions |
-| **Hover top notch** | Smoothly peek the Kite notch lip (click or linger to expand into chat) |
-| **Wiggle cursor** | Optional: enable in Settings → General to summon by wiggling your cursor |
+| **Hover top notch** | Opens Kite immediately ready to type (auto-hides on hover leave); drag files/images onto the notch to attach |
 | **Menu bar Kite Star** | Quick access to Settings, Live Voice toggle, cursor visibility, and Quit |
 
 ---
@@ -188,7 +187,7 @@ Sources/
     │   ├── GeminiComputerUseAgent.swift    # Smart Auto, Guide, Automate, SSE streaming & tool schemas
     │   └── GeminiLiveClient.swift          # BidiGenerateContent WebSocket client
     ├── Input/
-    │   ├── CursorCompanionEngine.swift     # Wiggle-to-summon detector & speech talk-back
+    │   ├── CursorCompanionEngine.swift     # Speech talk-back engine
     │   ├── DesktopInputExecutor.swift      # CGEvent executor, SafetyGate, mouse takeover detection
     │   ├── GlobalHotkeyManager.swift       # Carbon global hotkeys (⌥Space, ⌥D, ⌥S, ⌥Esc)
     │   └── MacOSIntegrationTools.swift     # Notes, Reminders, Calendar, Mail drafts, Finder, Shortcuts

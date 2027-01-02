@@ -183,7 +183,6 @@ public final class KiteCoordinator: ObservableObject {
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
     private var globalClickMonitor: Any?
-    private var shakeDetector = CursorShakeDetector()
     private var isAutopilotGliding: Bool = false
     private var isReturningToCursor: Bool = false
     private var isStarAnchoredToTarget: Bool = false
@@ -2108,7 +2107,7 @@ public final class KiteCoordinator: ObservableObject {
         onStarScreenPointChanged?(endScreen)
     }
 
-    // MARK: - Zero-Lag Event-Driven Cursor Tracking & Shake Summon
+    // MARK: - Zero-Lag Event-Driven Cursor Tracking & Notch Hover
 
     public func currentStarScreenPoint() -> NSPoint {
         let loc = NSEvent.mouseLocation
@@ -2161,13 +2160,6 @@ public final class KiteCoordinator: ObservableObject {
     /// - Zero background timer coalescing / App Nap lag over browsers
     private func handleRawMouseMoved() {
         let loc = NSEvent.mouseLocation
-
-        if settings.enableCursorShakeSummon && !isSummoned {
-            let now = ProcessInfo.processInfo.systemUptime
-            if shakeDetector.record(x: Double(loc.x), timestamp: now) {
-                summon()
-            }
-        }
 
         // Dynamic Island Notch Hover-Open & Auto-Hide-On-Leave (single hardware-coordinate source of truth = zero flicker!)
         if !isSelectingRegion {

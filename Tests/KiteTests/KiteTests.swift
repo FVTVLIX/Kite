@@ -229,27 +229,6 @@ final class KiteTests: XCTestCase {
         XCTAssertEqual(parsed.liveModels, ["gemini-live-1"])
     }
 
-    func testCursorShakeDetectorTriggersOnRapidWiggleAndIgnoresNormalMove() {
-        var detector = CursorShakeDetector()
-        // Smooth horizontal glide should never trigger
-        var t = 10.0
-        for step in 0..<20 {
-            t += 0.02
-            XCTAssertFalse(detector.record(x: Double(step * 25), timestamp: t))
-        }
-
-        // Rapid back-and-forth wiggle (4 reversals > 32px each within 0.55s) should trigger
-        let wigglePoints: [Double] = [500, 560, 490, 565, 485, 570]
-        var triggered = false
-        for x in wigglePoints {
-            t += 0.05
-            if detector.record(x: x, timestamp: t) {
-                triggered = true
-            }
-        }
-        XCTAssertTrue(triggered)
-    }
-
     func testScreenContextMetadataIncludesCursorRegionAndSelectedText() {
         let snapshot = ScreenContextSnapshot(
             jpegData: Data(),
@@ -271,7 +250,7 @@ final class KiteTests: XCTestCase {
     }
 
     func testLegacyAppSettingsJSONDecodesWithNewDefaults() throws {
-        let legacyJSON = #"{"liveModel":"gemini-live-1","actionModel":"gemini-2.5-pro"}"#
+        let legacyJSON = #"{"liveModel":"gemini-live-1","actionModel":"gemini-2.5-pro","enableCursorShakeSummon":true}"#
         let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(legacyJSON.utf8))
         XCTAssertEqual(decoded.actionModel, "gemini-2.5-pro")
         XCTAssertFalse(decoded.showFloatingLauncherButton)
