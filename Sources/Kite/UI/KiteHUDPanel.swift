@@ -1577,6 +1577,13 @@ public struct KiteHUDView: View {
             } label: {
                 Label("Select Screen Area (\(coordinator.settings.hotkeys.regionSelect.displayString))", systemImage: "viewfinder")
             }
+            if coordinator.selectedRegion != nil {
+                Button {
+                    coordinator.extractTextFromSelectedRegion()
+                } label: {
+                    Label("Extract Text from Area (OCR)", systemImage: "text.viewfinder")
+                }
+            }
             if coordinator.isLiveSessionActive {
                 Button {
                     coordinator.toggleLiveScreenShare()

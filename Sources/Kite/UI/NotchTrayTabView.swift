@@ -19,6 +19,7 @@ public struct NotchTrayTabView: View {
     public let accentColor: Color
 
     @State private var section: TraySection = .files
+    @State private var clipboardSearchQuery: String = ""
 
     public init(
         coordinator: KiteCoordinator,
@@ -122,9 +123,14 @@ public struct NotchTrayTabView: View {
                     .buttonStyle(.plain)
                 }
             } else if !clipboardService.entries.isEmpty {
-                Button("Clear") {
+                let hasUnpinned = clipboardService.entries.contains { !$0.isPinned }
+                Button(hasUnpinned ? "Clear" : "Clear All") {
                     coordinator.performNotchHaptic(.alignment)
-                    clipboardService.clearAll()
+                    if hasUnpinned {
+                        clipboardService.clearUnpinned()
+                    } else {
+                        clipboardService.clearAll()
+                    }
                 }
                 .font(.system(size: 11, weight: .regular))
                 .foregroundStyle(.white.opacity(0.56))
@@ -175,6 +181,12 @@ public struct NotchTrayTabView: View {
                         ShelfItemRow(
                             item: item,
                             accentColor: accentColor,
+                            onPreview: {
+                                coordinator.previewShelfItem(item)
+                            },
+                            onExtractText: {
+                                coordinator.extractTextFromShelfItem(item)
+                            },
                             onAskKite: {
                                 coordinator.askKiteAboutShelfItem(item)
                             },
@@ -257,42 +269,94 @@ public struct NotchTrayTabView: View {
                     .overlay(shape.strokeBorder(Color.white.opacity(0.09), lineWidth: 0.5))
             )
         } else {
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 0) {
-                    ForEach(Array(clipboardService.entries.enumerated()), id: \.element.id) { idx, entry in
-                        ClipboardEntryRow(
-                            entry: entry,
-                            accentColor: accentColor,
-                            onPaste: {
-                                coordinator.pasteClipboardEntry(entry)
-                            },
-                            onCopy: {
-                                coordinator.copyClipboardEntry(entry)
-                            },
-                            onAIAction: { action in
-                                coordinator.runClipboardAIAction(action, on: entry)
-                            },
-                            onRemove: {
-                                coordinator.performNotchHaptic(.alignment)
-                                clipboardService.remove(id: entry.id)
-                            }
-                        )
-                        if idx < clipboardService.entries.count - 1 {
-                            Rectangle()
-                                .fill(Color.white.opacity(0.075))
-                                .frame(height: 0.5)
-                                .padding(.leading, 46)
+            let filtered = clipboardService.filteredEntries(query: clipboardSearchQuery)
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.44))
+                    TextField("Search clipboard…", text: $clipboardSearchQuery)
+                        .textFieldStyle(.plain)
+                        .focusEffectDisabled()
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.white)
+                    if !clipboardSearchQuery.isEmpty {
+                        Button {
+                            clipboardSearchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.white.opacity(0.42))
                         }
+                        .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
                 .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.white.opacity(0.06))
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(0.07))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.5)
                         )
                 )
+
+                if filtered.isEmpty {
+                    VStack(spacing: 4) {
+                        Spacer(minLength: 8)
+                        Text("No matching clips")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.68))
+                        Spacer(minLength: 8)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: 0) {
+                            ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, entry in
+                                ClipboardEntryRow(
+                                    entry: entry,
+                                    accentColor: accentColor,
+                                    onPaste: {
+                                        coordinator.pasteClipboardEntry(entry)
+                                    },
+                                    onCopy: {
+                                        coordinator.copyClipboardEntry(entry)
+                                    },
+                                    onTogglePin: {
+                                        coordinator.performNotchHaptic(.alignment)
+                                        clipboardService.togglePin(id: entry.id)
+                                    },
+                                    onExtractText: {
+                                        coordinator.extractTextFromClipboardEntry(entry)
+                                    },
+                                    onAIAction: { action in
+                                        coordinator.runClipboardAIAction(action, on: entry)
+                                    },
+                                    onRemove: {
+                                        coordinator.performNotchHaptic(.alignment)
+                                        clipboardService.remove(id: entry.id)
+                                    }
+                                )
+                                if idx < filtered.count - 1 {
+                                    Rectangle()
+                                        .fill(Color.white.opacity(0.075))
+                                        .frame(height: 0.5)
+                                        .padding(.leading, 46)
+                                }
+                            }
+                        }
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color.white.opacity(0.06))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.5)
+                                )
+                        )
+                    }
+                }
             }
         }
     }
@@ -315,6 +379,8 @@ public struct NotchTrayTabView: View {
 private struct ShelfItemRow: View {
     let item: ShelfItem
     let accentColor: Color
+    let onPreview: () -> Void
+    let onExtractText: () -> Void
     let onAskKite: () -> Void
     let onReveal: () -> Void
     let onRemove: () -> Void
@@ -339,7 +405,11 @@ private struct ShelfItemRow: View {
 
             Spacer(minLength: 6)
 
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
+                rowIconButton(systemImage: "eye", help: "Quick Look Preview", tint: .white.opacity(0.76), action: onPreview)
+                if item.isImage {
+                    rowIconButton(systemImage: "text.viewfinder", help: "Extract Text (OCR)", tint: .white.opacity(0.76), action: onExtractText)
+                }
                 rowIconButton(systemImage: "sparkles", help: "Ask Kite", tint: accentColor, action: onAskKite)
                 rowIconButton(systemImage: "folder", help: "Reveal in Finder", tint: .white.opacity(0.76), action: onReveal)
                 rowIconButton(systemImage: "xmark", help: "Remove from Shelf", tint: .white.opacity(0.55), action: onRemove)
@@ -399,6 +469,8 @@ private struct ClipboardEntryRow: View {
     let accentColor: Color
     let onPaste: () -> Void
     let onCopy: () -> Void
+    let onTogglePin: () -> Void
+    let onExtractText: () -> Void
     let onAIAction: (ClipboardAIAction) -> Void
     let onRemove: () -> Void
 
@@ -412,10 +484,17 @@ private struct ClipboardEntryRow: View {
                         .frame(width: 28, height: 28)
 
                     VStack(alignment: .leading, spacing: 1.5) {
-                        Text(entry.previewText)
-                            .font(.system(size: 12, weight: .regular))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            if entry.isPinned {
+                                Image(systemName: "pin.fill")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(accentColor)
+                            }
+                            Text(entry.previewText)
+                                .font(.system(size: 12, weight: entry.isPinned ? .medium : .regular))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .lineLimit(1)
+                        }
                         Text(subtitleText)
                             .font(.system(size: 10, weight: .regular))
                             .foregroundStyle(.white.opacity(0.45))
@@ -429,7 +508,29 @@ private struct ClipboardEntryRow: View {
             .buttonStyle(.plain)
             .help("Click to paste")
 
-            HStack(spacing: 3) {
+            HStack(spacing: 2) {
+                Button(action: onTogglePin) {
+                    Image(systemName: entry.isPinned ? "pin.fill" : "pin")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(entry.isPinned ? accentColor : .white.opacity(0.58))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(entry.isPinned ? "Unpin clip" : "Pin clip")
+
+                if entry.kind == .image {
+                    Button(action: onExtractText) {
+                        Image(systemName: "text.viewfinder")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .frame(width: 22, height: 22)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Extract Text (OCR)")
+                }
+
                 Menu {
                     ForEach(ClipboardAIAction.allCases) { action in
                         Button {

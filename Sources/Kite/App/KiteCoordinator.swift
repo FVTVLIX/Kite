@@ -232,12 +232,17 @@ public final class KiteCoordinator: ObservableObject {
     private var lastPromptGoal: String = ""
     private let settingsKey = "com.kiteapp.settings.v1"
 
+    private static var isRunningTests: Bool {
+        NSClassFromString("XCTestCase") != nil
+            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
     public init(
         chatHistoryStore: ChatHistoryStore? = nil,
         shelfStore: NotchShelfStore? = nil,
         clipboardService: ClipboardHistoryService? = nil
     ) {
-        let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        let isRunningTests = Self.isRunningTests
         if let chatHistoryStore {
             self.chatHistoryStore = chatHistoryStore
         } else if isRunningTests {
@@ -1020,6 +1025,83 @@ public final class KiteCoordinator: ObservableObject {
         promptText = action.prompt
         performNotchHaptic(.alignment)
         submitPrompt()
+    }
+
+    // MARK: - On-Device Vision OCR & Quick Look
+
+    public func previewShelfItem(_ item: ShelfItem) {
+        guard item.existsOnDisk else {
+            shelfStore.pruneMissingFiles()
+            return
+        }
+        performNotchHaptic(.alignment)
+        QuickLookPreviewController.shared.preview(url: item.fileURL)
+    }
+
+    public func extractTextFromShelfItem(_ item: ShelfItem) {
+        guard item.isImage, item.existsOnDisk else { return }
+        performNotchHaptic(.alignment)
+        let url = item.fileURL
+        let itemName = item.name
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let extracted = try await VisionOCRService.extractText(from: url)
+                let words = extracted.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+                self.clipboardService.recordExtractedText(extracted, sourceLabel: "OCR · \(itemName)")
+                self.performNotchHaptic(.generic)
+                self.cursorBubbleText = "Copied \(words) word\(words == 1 ? "" : "s") from \(itemName)"
+                self.scheduleBubbleAutoHide(for: self.cursorBubbleText, isQuickActionCompletion: true)
+            } catch {
+                self.cursorBubbleText = "No text detected in \(itemName)"
+                self.scheduleBubbleAutoHide(for: self.cursorBubbleText, isQuickActionCompletion: true)
+            }
+        }
+    }
+
+    public func extractTextFromClipboardEntry(_ entry: ClipboardEntry) {
+        guard entry.kind == .image, let data = entry.imageJPEGData else { return }
+        performNotchHaptic(.alignment)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let extracted = try await VisionOCRService.extractText(from: data)
+                let words = extracted.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+                self.clipboardService.recordExtractedText(extracted, sourceLabel: "OCR")
+                self.performNotchHaptic(.generic)
+                self.cursorBubbleText = "Copied \(words) word\(words == 1 ? "" : "s") from image"
+                self.scheduleBubbleAutoHide(for: self.cursorBubbleText, isQuickActionCompletion: true)
+            } catch {
+                self.cursorBubbleText = "No text detected in image"
+                self.scheduleBubbleAutoHide(for: self.cursorBubbleText, isQuickActionCompletion: true)
+            }
+        }
+    }
+
+    public func extractTextFromSelectedRegion() {
+        guard let region = selectedRegion else { return }
+        performNotchHaptic(.alignment)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let snapshot = try await self.screenService.captureSnapshot(
+                    settings: self.settings,
+                    preferredApp: self.lastExternalApp,
+                    overrideCursorPoint: self.pinnedCursorPoint,
+                    highlightRegion: region
+                )
+                let extracted = try await VisionOCRService.extractText(from: snapshot.jpegData)
+                let words = extracted.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+                self.clipboardService.recordExtractedText(extracted, sourceLabel: "Screen OCR")
+                self.selectedRegion = nil
+                self.performNotchHaptic(.generic)
+                self.cursorBubbleText = "Copied \(words) word\(words == 1 ? "" : "s") from selection"
+                self.scheduleBubbleAutoHide(for: self.cursorBubbleText, isQuickActionCompletion: true)
+            } catch {
+                self.cursorBubbleText = "No text detected in selection"
+                self.scheduleBubbleAutoHide(for: self.cursorBubbleText, isQuickActionCompletion: true)
+            }
+        }
     }
 
     public func startNewChat() {
@@ -2636,7 +2718,7 @@ public final class KiteCoordinator: ObservableObject {
     }
 
     private func syncClipboardMonitoring() {
-        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else {
+        guard !Self.isRunningTests else {
             return
         }
         if settings.enableClipboardHistory {

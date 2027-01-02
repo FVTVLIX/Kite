@@ -1533,4 +1533,86 @@ final class KiteTests: XCTestCase {
         coord.applyAppModeRuleIfMatched(appName: "Mail", bundleID: "com.apple.mail")
         XCTAssertNil(coord.activeAppRuleName)
     }
+
+    func testVisionOCRExtractsRenderedTextFromImage() async throws {
+        let size = NSSize(width: 460, height: 120)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSColor.white.setFill()
+        NSRect(origin: .zero, size: size).fill()
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.boldSystemFont(ofSize: 44),
+            .foregroundColor: NSColor.black
+        ]
+        ("KITE OCR 2027" as NSString).draw(at: NSPoint(x: 28, y: 34), withAttributes: attrs)
+        image.unlockFocus()
+
+        var proposed = CGRect(origin: .zero, size: size)
+        let cgImage = try XCTUnwrap(image.cgImage(forProposedRect: &proposed, context: nil, hints: nil))
+        let recognized = try await VisionOCRService.extractText(from: cgImage)
+        XCTAssertTrue(recognized.uppercased().contains("KITE"), "Expected 'KITE' in OCR output: \(recognized)")
+        XCTAssertTrue(recognized.contains("2027"), "Expected '2027' in OCR output: \(recognized)")
+    }
+
+    @MainActor
+    func testClipboardPinnedClipsPersistSearchAndSurviveEviction() throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kite-pinned-clips-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let service = ClipboardHistoryService(pinnedStorageURL: tempURL)
+        service.recordIfAllowed(
+            text: "My shipping address",
+            imageJPEGData: nil,
+            types: ["public.utf8-plain-text"],
+            sourceAppName: "Notes",
+            sourceBundleID: "com.apple.Notes",
+            redactedBundleIDs: []
+        )
+        service.recordIfAllowed(
+            text: "Temporary note",
+            imageJPEGData: nil,
+            types: ["public.utf8-plain-text"],
+            sourceAppName: "Safari",
+            sourceBundleID: "com.apple.Safari",
+            redactedBundleIDs: []
+        )
+
+        let shippingID = try XCTUnwrap(service.entries.first(where: { $0.text == "My shipping address" })?.id)
+        service.togglePin(id: shippingID)
+        XCTAssertTrue(service.entries.first?.isPinned == true)
+        XCTAssertEqual(service.entries.first?.text, "My shipping address")
+
+        // Verify owner-only 0600 permissions
+        let attrs = try FileManager.default.attributesOfItem(atPath: tempURL.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        // Push 25 unpinned clips — pinned clip must stay at index 0 and never be evicted
+        for i in 0..<25 {
+            service.recordIfAllowed(
+                text: "temp-\(i)",
+                imageJPEGData: nil,
+                types: ["public.utf8-plain-text"],
+                sourceAppName: "Notes",
+                sourceBundleID: "com.apple.Notes",
+                redactedBundleIDs: []
+            )
+        }
+        XCTAssertEqual(service.entries.first?.id, shippingID)
+        XCTAssertEqual(service.entries.filter { !$0.isPinned }.count, ClipboardHistoryService.maxEntries)
+
+        // Search finds pinned clip
+        XCTAssertEqual(service.filteredEntries(query: "shipping").map(\.id), [shippingID])
+
+        // clearUnpinned preserves pinned clip
+        service.clearUnpinned()
+        XCTAssertEqual(service.entries.count, 1)
+        XCTAssertEqual(service.entries.first?.id, shippingID)
+
+        // Fresh instance loads ONLY pinned clips
+        let reloaded = ClipboardHistoryService(pinnedStorageURL: tempURL)
+        XCTAssertEqual(reloaded.entries.count, 1)
+        XCTAssertEqual(reloaded.entries.first?.text, "My shipping address")
+        XCTAssertTrue(reloaded.entries.first?.isPinned == true)
+    }
 }

@@ -1,7 +1,10 @@
 import Foundation
 import AppKit
+import os
 
-// MARK: - Private In-Memory Clipboard Entry
+private let clipboardLogger = Logger(subsystem: "com.kiteapp.mac", category: "ClipboardHistoryService")
+
+// MARK: - Private Clipboard Entry
 
 public struct ClipboardEntry: Identifiable, Equatable, Sendable {
     public enum Kind: String, Equatable, Sendable {
@@ -15,6 +18,7 @@ public struct ClipboardEntry: Identifiable, Equatable, Sendable {
     public let imageJPEGData: Data?
     public let sourceAppName: String?
     public let copiedAt: Date
+    public var isPinned: Bool
 
     public init(
         id: UUID = UUID(),
@@ -22,7 +26,8 @@ public struct ClipboardEntry: Identifiable, Equatable, Sendable {
         text: String? = nil,
         imageJPEGData: Data? = nil,
         sourceAppName: String? = nil,
-        copiedAt: Date = Date()
+        copiedAt: Date = Date(),
+        isPinned: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -30,6 +35,7 @@ public struct ClipboardEntry: Identifiable, Equatable, Sendable {
         self.imageJPEGData = imageJPEGData
         self.sourceAppName = sourceAppName
         self.copiedAt = copiedAt
+        self.isPinned = isPinned
     }
 
     public var previewText: String {
@@ -52,9 +58,30 @@ public struct ClipboardEntry: Identifiable, Equatable, Sendable {
             return String(collapsed[..<end]) + "…"
         }
     }
+
+    public func matches(query: String) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if previewText.localizedCaseInsensitiveContains(trimmed) { return true }
+        if let text, text.localizedCaseInsensitiveContains(trimmed) { return true }
+        if let app = sourceAppName, app.localizedCaseInsensitiveContains(trimmed) { return true }
+        return false
+    }
 }
 
-// MARK: - Private Clipboard History Service (Strictly In-Memory)
+private struct PersistedPinnedClip: Codable {
+    var id: UUID
+    var text: String
+    var sourceAppName: String?
+    var copiedAt: Date
+}
+
+private struct PersistedPinnedClipsPayload: Codable {
+    var version: Int = 1
+    var clips: [PersistedPinnedClip]
+}
+
+// MARK: - Private Clipboard History Service (Unpinned strictly in-memory; pinned text clips 0600 persisted)
 
 @MainActor
 public final class ClipboardHistoryService: ObservableObject {
@@ -73,11 +100,28 @@ public final class ClipboardHistoryService: ObservableObject {
         "Pasteboard generator type"
     ]
 
+    public let pinnedStorageURL: URL?
     private var timer: Timer?
     private var lastChangeCount: Int = NSPasteboard.general.changeCount
     private var redactedBundleIDsProvider: () -> [String] = { [] }
 
-    public init() {}
+    public init(pinnedStorageURL: URL? = nil) {
+        if let pinnedStorageURL {
+            self.pinnedStorageURL = pinnedStorageURL
+            self.entries = loadPinnedClips(from: pinnedStorageURL)
+        } else if NSClassFromString("XCTestCase") == nil
+                    && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+            let url = appSupport
+                .appendingPathComponent("Kite", isDirectory: true)
+                .appendingPathComponent("pinned_clips.json")
+            self.pinnedStorageURL = url
+            self.entries = loadPinnedClips(from: url)
+        } else {
+            self.pinnedStorageURL = nil
+        }
+    }
 
     // MARK: - Privacy Filter
 
@@ -128,18 +172,33 @@ public final class ClipboardHistoryService: ObservableObject {
             } else {
                 boundedText = rawText
             }
-            entries.removeAll { $0.kind == .text && $0.text == boundedText }
+            if let existingPinnedIndex = entries.firstIndex(where: { $0.isPinned && $0.kind == .text && $0.text == boundedText }) {
+                let existing = entries.remove(at: existingPinnedIndex)
+                let refreshed = ClipboardEntry(
+                    id: existing.id,
+                    kind: .text,
+                    text: boundedText,
+                    imageJPEGData: nil,
+                    sourceAppName: sourceAppName ?? existing.sourceAppName,
+                    copiedAt: Date(),
+                    isPinned: true
+                )
+                entries.insert(refreshed, at: 0)
+                normalizeOrderingAndCap()
+                savePinnedClips()
+                return true
+            }
+            entries.removeAll { !$0.isPinned && $0.kind == .text && $0.text == boundedText }
             let entry = ClipboardEntry(
                 kind: .text,
                 text: boundedText,
                 imageJPEGData: nil,
                 sourceAppName: sourceAppName,
-                copiedAt: Date()
+                copiedAt: Date(),
+                isPinned: false
             )
             entries.insert(entry, at: 0)
-            if entries.count > Self.maxEntries {
-                entries = Array(entries.prefix(Self.maxEntries))
-            }
+            normalizeOrderingAndCap()
             return true
         }
 
@@ -149,16 +208,57 @@ public final class ClipboardHistoryService: ObservableObject {
                 text: nil,
                 imageJPEGData: imgData,
                 sourceAppName: sourceAppName,
-                copiedAt: Date()
+                copiedAt: Date(),
+                isPinned: false
             )
             entries.insert(entry, at: 0)
-            if entries.count > Self.maxEntries {
-                entries = Array(entries.prefix(Self.maxEntries))
-            }
+            normalizeOrderingAndCap()
             return true
         }
 
         return false
+    }
+
+    public func recordExtractedText(_ text: String, sourceLabel: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(trimmed, forType: .string)
+        lastChangeCount = pb.changeCount
+        recordIfAllowed(
+            text: trimmed,
+            imageJPEGData: nil,
+            types: ["public.utf8-plain-text"],
+            sourceAppName: sourceLabel,
+            sourceBundleID: nil,
+            redactedBundleIDs: []
+        )
+    }
+
+    // MARK: - Pin, Search & Clear
+
+    public func togglePin(id: UUID) {
+        guard let idx = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries[idx].isPinned.toggle()
+        normalizeOrderingAndCap()
+        savePinnedClips()
+    }
+
+    public func filteredEntries(query: String) -> [ClipboardEntry] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return entries }
+        return entries.filter { $0.matches(query: trimmed) }
+    }
+
+    public func clearUnpinned() {
+        entries.removeAll { !$0.isPinned }
+    }
+
+    private func normalizeOrderingAndCap() {
+        let pinned = entries.filter(\.isPinned)
+        let unpinned = Array(entries.filter { !$0.isPinned }.prefix(Self.maxEntries))
+        entries = pinned + unpinned
     }
 
     // MARK: - Live Monitoring
@@ -240,11 +340,77 @@ public final class ClipboardHistoryService: ObservableObject {
     }
 
     public func remove(id: UUID) {
+        let wasPinned = entries.first(where: { $0.id == id })?.isPinned == true
         entries.removeAll { $0.id == id }
+        if wasPinned {
+            savePinnedClips()
+        }
     }
 
     public func clearAll() {
         entries.removeAll()
+        if let url = pinnedStorageURL, FileManager.default.fileExists(atPath: url.path) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    // MARK: - Owner-Only 0600 Persistence (Pinned Text Clips Only)
+
+    private func loadPinnedClips(from url: URL) -> [ClipboardEntry] {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        do {
+            let data = try Data(contentsOf: url)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let payload = try decoder.decode(PersistedPinnedClipsPayload.self, from: data)
+            return payload.clips.map {
+                ClipboardEntry(
+                    id: $0.id,
+                    kind: .text,
+                    text: $0.text,
+                    imageJPEGData: nil,
+                    sourceAppName: $0.sourceAppName,
+                    copiedAt: $0.copiedAt,
+                    isPinned: true
+                )
+            }
+        } catch {
+            clipboardLogger.error("Failed to load pinned clips: \(error.localizedDescription, privacy: .public)")
+            return []
+        }
+    }
+
+    private func savePinnedClips() {
+        guard let url = pinnedStorageURL else { return }
+        let pinnedTextClips = entries
+            .filter { $0.isPinned && $0.kind == .text && !($0.text?.isEmpty ?? true) }
+            .map {
+                PersistedPinnedClip(
+                    id: $0.id,
+                    text: $0.text ?? "",
+                    sourceAppName: $0.sourceAppName,
+                    copiedAt: $0.copiedAt
+                )
+            }
+
+        do {
+            if pinnedTextClips.isEmpty {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
+                return
+            }
+            let dir = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            let data = try encoder.encode(PersistedPinnedClipsPayload(clips: pinnedTextClips))
+            try data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            clipboardLogger.error("Failed to save pinned clips: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     private static func compressImageToJPEG(_ image: NSImage, maxDimension: CGFloat, maxBytes: Int) -> Data? {
