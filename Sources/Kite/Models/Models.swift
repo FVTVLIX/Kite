@@ -99,6 +99,7 @@ public enum NotchTintPreset: String, CaseIterable, Identifiable, Codable, Sendab
 
 public enum NotchTab: String, CaseIterable, Identifiable, Sendable {
     case chat = "Chat"
+    case tray = "Tray"
     case media = "Media"
     case studio = "Style"
 
@@ -107,8 +108,40 @@ public enum NotchTab: String, CaseIterable, Identifiable, Sendable {
     public var systemImage: String {
         switch self {
         case .chat: return "bubble.left.and.bubble.right.fill"
+        case .tray: return "tray.full"
         case .media: return "music.note"
         case .studio: return "slider.horizontal.3"
+        }
+    }
+}
+
+public enum ClipboardAIAction: String, CaseIterable, Identifiable, Sendable {
+    case rewrite = "Rewrite"
+    case summarize = "Summarize"
+    case explain = "Explain"
+    case fixGrammar = "Fix"
+
+    public var id: String { rawValue }
+
+    public var systemImage: String {
+        switch self {
+        case .rewrite: return "wand.and.stars"
+        case .summarize: return "text.alignleft"
+        case .explain: return "lightbulb"
+        case .fixGrammar: return "checkmark.circle"
+        }
+    }
+
+    public var prompt: String {
+        switch self {
+        case .rewrite:
+            return "Rewrite the attached clipboard content clearly and concisely while preserving its meaning."
+        case .summarize:
+            return "Summarize the key points of the attached clipboard content concisely."
+        case .explain:
+            return "Explain what the attached clipboard content means in plain language."
+        case .fixGrammar:
+            return "Fix grammar, spelling, and clarity in the attached clipboard content and return the polished version."
         }
     }
 }
@@ -233,6 +266,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var notchAnimationStyle: NotchAnimationStyle = .bouncy
     public var enableNotchHaptics: Bool = true
     public var enableLiveNotchActivity: Bool = true
+    public var enableClipboardHistory: Bool = true
     public var enableLocalMemory: Bool = true
     public var hasCompletedOnboarding: Bool = false
 
@@ -280,6 +314,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         notchAnimationStyle = (try? c.decodeIfPresent(NotchAnimationStyle.self, forKey: .notchAnimationStyle)) ?? defaults.notchAnimationStyle
         enableNotchHaptics = try c.decodeIfPresent(Bool.self, forKey: .enableNotchHaptics) ?? defaults.enableNotchHaptics
         enableLiveNotchActivity = try c.decodeIfPresent(Bool.self, forKey: .enableLiveNotchActivity) ?? defaults.enableLiveNotchActivity
+        enableClipboardHistory = try c.decodeIfPresent(Bool.self, forKey: .enableClipboardHistory) ?? defaults.enableClipboardHistory
         enableLocalMemory = try c.decodeIfPresent(Bool.self, forKey: .enableLocalMemory) ?? defaults.enableLocalMemory
         hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? defaults.hasCompletedOnboarding
         redactedBundleIDs = try c.decodeIfPresent([String].self, forKey: .redactedBundleIDs) ?? defaults.redactedBundleIDs

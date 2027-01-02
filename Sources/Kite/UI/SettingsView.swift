@@ -273,6 +273,7 @@ public struct SettingsView: View {
                     }
                 }
                 Toggle("Show live activity wings in idle notch", isOn: $coordinator.settings.enableLiveNotchActivity)
+                Toggle("Private clipboard history (skips password managers)", isOn: $coordinator.settings.enableClipboardHistory)
                 Toggle("Trackpad haptic feedback on notch", isOn: $coordinator.settings.enableNotchHaptics)
             }
 

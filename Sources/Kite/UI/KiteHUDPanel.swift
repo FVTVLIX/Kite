@@ -28,7 +28,7 @@ public struct KiteHUDView: View {
         self.onOpenSettings = onOpenSettings
     }
 
-    /// Adaptive island height across `Chat`, `Media`, and `Style` tabs.
+    /// Adaptive island height across `Chat`, `Tray`, `Media`, and `Style` tabs.
     public static func adaptiveChatHeight(
         messages: [KiteChatMessage],
         hasInlineControlCards: Bool,
@@ -38,6 +38,8 @@ public struct KiteHUDView: View {
         hasAttachments: Bool = false
     ) -> CGFloat {
         switch selectedTab {
+        case .tray:
+            return 316
         case .media:
             return 264
         case .studio:
@@ -205,6 +207,13 @@ public struct KiteHUDView: View {
                 switch coordinator.selectedNotchTab {
                 case .chat:
                     chatTabSurface
+                case .tray:
+                    NotchTrayTabView(
+                        coordinator: coordinator,
+                        shelfStore: coordinator.shelfStore,
+                        clipboardService: coordinator.clipboardService,
+                        accentColor: accentColor
+                    )
                 case .media:
                     mediaTabSurface
                 case .studio:
@@ -256,7 +265,7 @@ public struct KiteHUDView: View {
                 Image(systemName: "tray.and.arrow.down")
                     .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(.white)
-                Text("Drop to ask Kite")
+                Text(coordinator.selectedNotchTab == .tray ? "Drop to park on Shelf" : "Drop to ask Kite")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white.opacity(0.95))
             }
@@ -290,7 +299,11 @@ public struct KiteHUDView: View {
                     }
                     guard let resolvedURL else { return }
                     Task { @MainActor in
-                        coordinator.attachDroppedURLs([resolvedURL])
+                        if coordinator.selectedNotchTab == .tray {
+                            coordinator.parkDroppedURLs([resolvedURL])
+                        } else {
+                            coordinator.attachDroppedURLs([resolvedURL])
+                        }
                     }
                 }
             } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
@@ -299,7 +312,11 @@ public struct KiteHUDView: View {
                     guard let data else { return }
                     Task { @MainActor in
                         if let image = NSImage(data: data) {
-                            coordinator.attachDroppedImage(image)
+                            if coordinator.selectedNotchTab == .tray {
+                                coordinator.parkDroppedImage(image)
+                            } else {
+                                coordinator.attachDroppedImage(image)
+                            }
                         }
                     }
                 }
@@ -321,23 +338,23 @@ public struct KiteHUDView: View {
     private func notchWingBar(isMergedNotch: Bool, wingHeight: CGFloat) -> some View {
         HStack(spacing: 0) {
             // LEFT WING: Clean Apple-style segmented tab pills (SF Pro, no heavy outlines)
-            HStack(spacing: 2) {
+            HStack(spacing: 1.5) {
                 ForEach(NotchTab.allCases) { tab in
                     let isSelected = coordinator.selectedNotchTab == tab
                     Button {
                         coordinator.selectNotchTab(tab)
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3.5) {
                             Image(systemName: tab.systemImage)
                                 .font(.system(size: 10.5, weight: .medium))
                             if isSelected {
                                 Text(tab.rawValue)
-                                    .font(.system(size: 11.5, weight: .medium))
+                                    .font(.system(size: 11, weight: .medium))
                                     .lineLimit(1)
                             }
                         }
                         .foregroundStyle(isSelected ? .white : .white.opacity(0.54))
-                        .padding(.horizontal, isSelected ? 9 : 7)
+                        .padding(.horizontal, isSelected ? 7.5 : 5.5)
                         .padding(.vertical, 4.5)
                         .background {
                             if isSelected {
@@ -352,7 +369,7 @@ public struct KiteHUDView: View {
                     .help(tab.rawValue)
                 }
             }
-            .padding(.leading, 12)
+            .padding(.leading, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
 
             // CENTER: Physical MacBook Camera Cutout
@@ -600,6 +617,17 @@ public struct KiteHUDView: View {
                             .foregroundStyle(.white.opacity(0.90))
                             .lineLimit(1)
                             .frame(maxWidth: 130)
+                        if attachment.fileURL != nil || attachment.inlineData != nil {
+                            Button {
+                                coordinator.parkAttachmentOnShelf(attachment)
+                            } label: {
+                                Image(systemName: "tray.and.arrow.down")
+                                    .font(.system(size: 9, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.58))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Park on File Shelf")
+                        }
                         Button {
                             coordinator.removeAttachment(id: attachment.id)
                         } label: {

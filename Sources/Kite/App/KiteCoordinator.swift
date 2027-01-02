@@ -183,6 +183,8 @@ public final class KiteCoordinator: ObservableObject {
     public let authManager = GoogleAuthManager()
     public let memoryStore = MemoryAndWorkflowStore()
     public let chatHistoryStore: ChatHistoryStore
+    public let shelfStore: NotchShelfStore
+    public let clipboardService: ClipboardHistoryService
     public let updateChecker = ReleaseUpdateChecker()
     public let mediaService = MediaNowPlayingService()
     public let screenService = ScreenContextService()
@@ -226,16 +228,36 @@ public final class KiteCoordinator: ObservableObject {
     private var lastPromptGoal: String = ""
     private let settingsKey = "com.kiteapp.settings.v1"
 
-    public init(chatHistoryStore: ChatHistoryStore? = nil) {
+    public init(
+        chatHistoryStore: ChatHistoryStore? = nil,
+        shelfStore: NotchShelfStore? = nil,
+        clipboardService: ClipboardHistoryService? = nil
+    ) {
+        let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         if let chatHistoryStore {
             self.chatHistoryStore = chatHistoryStore
-        } else if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+        } else if isRunningTests {
             let tempURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("kite-test-chat-\(UUID().uuidString).json")
             self.chatHistoryStore = ChatHistoryStore(storageURL: tempURL)
         } else {
             self.chatHistoryStore = ChatHistoryStore()
         }
+
+        if let shelfStore {
+            self.shelfStore = shelfStore
+        } else if isRunningTests {
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("kite-test-shelf-\(UUID().uuidString)", isDirectory: true)
+            self.shelfStore = NotchShelfStore(
+                storageURL: tempDir.appendingPathComponent("file_shelf.json"),
+                managedCopiesDirectory: tempDir.appendingPathComponent("ShelfFiles", isDirectory: true)
+            )
+        } else {
+            self.shelfStore = NotchShelfStore()
+        }
+
+        self.clipboardService = clipboardService ?? ClipboardHistoryService()
 
         let loadedSettings: AppSettings
         if let data = UserDefaults.standard.data(forKey: "com.kiteapp.settings.v1"),
@@ -259,6 +281,7 @@ public final class KiteCoordinator: ObservableObject {
         observeActiveExternalApp()
         installEventDrivenMouseMonitors()
         refreshPermissions()
+        syncClipboardMonitoring()
 
         if let initialCursor = currentCursorNormalizedPoint() {
             pinnedCursorPoint = initialCursor
@@ -874,6 +897,117 @@ public final class KiteCoordinator: ObservableObject {
 
     public func clearAttachments() {
         pendingAttachments.removeAll()
+    }
+
+    // MARK: - Notch File Shelf & Private Clipboard Actions
+
+    public func parkDroppedURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let added = shelfStore.addFiles(urls)
+        if added > 0 {
+            selectedNotchTab = .tray
+            if notchPresentation == .peeking {
+                engageNotchChatFromPeek()
+            } else if notchPresentation == .hidden {
+                summon()
+            }
+            performNotchHaptic(.generic)
+        }
+    }
+
+    public func parkDroppedImage(_ image: NSImage, name: String? = nil) {
+        guard shelfStore.addImage(image, name: name) != nil else { return }
+        selectedNotchTab = .tray
+        if notchPresentation == .peeking {
+            engageNotchChatFromPeek()
+        } else if notchPresentation == .hidden {
+            summon()
+        }
+        performNotchHaptic(.generic)
+    }
+
+    public func parkAttachmentOnShelf(_ attachment: NotchAttachment) {
+        if let url = attachment.fileURL {
+            shelfStore.addFiles([url])
+            performNotchHaptic(.alignment)
+        } else if let data = attachment.inlineData, let img = NSImage(data: data) {
+            shelfStore.addImage(img, name: attachment.name)
+            performNotchHaptic(.alignment)
+        }
+    }
+
+    public func askKiteAboutShelfItem(_ item: ShelfItem) {
+        guard item.existsOnDisk else {
+            shelfStore.pruneMissingFiles()
+            return
+        }
+        if pendingAttachments.count < 4,
+           !pendingAttachments.contains(where: { $0.fileURL?.standardizedFileURL == item.fileURL.standardizedFileURL }),
+           let attachment = NotchAttachment.load(from: item.fileURL) {
+            pendingAttachments.append(attachment)
+        }
+        selectedNotchTab = .chat
+        if notchPresentation == .peeking {
+            engageNotchChatFromPeek()
+        } else if notchPresentation == .hidden {
+            summon()
+        }
+        performNotchHaptic(.alignment)
+    }
+
+    public func copyClipboardEntry(_ entry: ClipboardEntry) {
+        clipboardService.copyEntryToPasteboard(entry)
+        performNotchHaptic(.alignment)
+        cursorBubbleText = "Copied to clipboard"
+        scheduleBubbleAutoHide(for: cursorBubbleText, isQuickActionCompletion: true)
+    }
+
+    public func pasteClipboardEntry(_ entry: ClipboardEntry) {
+        clipboardService.copyEntryToPasteboard(entry)
+        performNotchHaptic(.alignment)
+        isNotchPinned = false
+        dismiss()
+
+        if DesktopInputExecutor.hasAccessibilityPermission() {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard let self else { return }
+                let action = DesktopAction(kind: .pressKey(keys: ["cmd", "v"]), intent: "Paste clipboard item")
+                _ = try? await self.inputExecutor.execute(action, displayBounds: .zero)
+            }
+        } else {
+            cursorBubbleText = "Copied — press ⌘V to paste"
+            scheduleBubbleAutoHide(for: cursorBubbleText, isQuickActionCompletion: true)
+        }
+    }
+
+    public func runClipboardAIAction(_ action: ClipboardAIAction, on entry: ClipboardEntry) {
+        let attachment: NotchAttachment?
+        switch entry.kind {
+        case .text:
+            if let text = entry.text {
+                attachment = NotchAttachment.fromDroppedText(text)
+            } else {
+                attachment = nil
+            }
+        case .image:
+            if let data = entry.imageJPEGData, let img = NSImage(data: data) {
+                attachment = NotchAttachment.fromImage(img, name: "Clipboard Image.jpg")
+            } else {
+                attachment = nil
+            }
+        }
+        guard let attachment else { return }
+        pendingAttachments = [attachment]
+        selectedNotchTab = .chat
+        if notchPresentation == .peeking {
+            engageNotchChatFromPeek()
+        } else if notchPresentation == .hidden {
+            summon()
+        }
+        promptText = action.prompt
+        performNotchHaptic(.alignment)
+        submitPrompt()
     }
 
     public func startNewChat() {
@@ -2363,6 +2497,20 @@ public final class KiteCoordinator: ObservableObject {
     private func persistSettings() {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: settingsKey)
+        }
+        syncClipboardMonitoring()
+    }
+
+    private func syncClipboardMonitoring() {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else {
+            return
+        }
+        if settings.enableClipboardHistory {
+            clipboardService.startMonitoring { [weak self] in
+                self?.settings.redactedBundleIDs ?? []
+            }
+        } else {
+            clipboardService.stopMonitoring()
         }
     }
 
