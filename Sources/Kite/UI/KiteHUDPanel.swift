@@ -664,6 +664,9 @@ public struct KiteHUDView: View {
                 pendingAttachmentsStrip
             }
 
+            // Instant local math / unit conversion preview OR slash command autocomplete palette
+            instantComposerAccessory
+
             // Clean Native Messages-Style Composer Bar
             nativeComposerBar
         }
@@ -887,6 +890,101 @@ public struct KiteHUDView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 20)
+    }
+
+    @ViewBuilder
+    private var instantComposerAccessory: some View {
+        if let instant = InstantCommandEngine.evaluate(coordinator.promptText) {
+            switch instant {
+            case .math(_, let formatted), .unitConversion(_, let formatted):
+                HStack(spacing: 8) {
+                    Image(systemName: "equal.circle.fill")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(accentColor)
+                    Text(formatted)
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Button("Copy") {
+                        coordinator.executeInstantCommand(instant)
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(accentColor)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(accentColor.opacity(0.14))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(accentColor.opacity(0.32), lineWidth: 0.6)
+                        )
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 2)
+            default:
+                EmptyView()
+            }
+        } else {
+            let suggestions = InstantCommandEngine.slashSuggestions(
+                for: coordinator.promptText,
+                workflows: coordinator.memoryStore.workflows
+            )
+            if !suggestions.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(suggestions.prefix(5).enumerated()), id: \.element.id) { idx, item in
+                        Button {
+                            coordinator.performNotchHaptic(.alignment)
+                            coordinator.promptText = item.insertionText
+                            if item.isImmediateAction {
+                                coordinator.submitPrompt()
+                            } else {
+                                isPromptFocused = true
+                            }
+                        } label: {
+                            HStack(spacing: 9) {
+                                Image(systemName: item.systemImage)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(accentColor)
+                                    .frame(width: 16)
+                                Text(item.trigger)
+                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.95))
+                                Text(item.title)
+                                    .font(.system(size: 11.5, weight: .regular))
+                                    .foregroundStyle(.white.opacity(0.62))
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if idx < min(5, suggestions.count) - 1 {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.07))
+                                .frame(height: 0.5)
+                                .padding(.leading, 34)
+                        }
+                    }
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.black.opacity(0.42))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
+                        )
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 2)
+            }
+        }
     }
 
     // MARK: - Clean Native Spotlight / Messages Composer Bar
@@ -1599,8 +1697,23 @@ public struct KiteHUDView: View {
     // MARK: - Composer Controls (Borderless Native Glyphs)
 
     private var selectedRegionBadge: some View {
-        Button {
-            coordinator.clearAnnotations()
+        Menu {
+            Button {
+                coordinator.snapSelectedRegionToShelf()
+            } label: {
+                Label("Snap to File Shelf", systemImage: "tray.and.arrow.down")
+            }
+            Button {
+                coordinator.extractTextFromSelectedRegion()
+            } label: {
+                Label("Extract Text (OCR)", systemImage: "text.viewfinder")
+            }
+            Divider()
+            Button {
+                coordinator.clearAnnotations()
+            } label: {
+                Label("Clear Area", systemImage: "xmark")
+            }
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: "viewfinder")
@@ -1613,8 +1726,10 @@ public struct KiteHUDView: View {
             .padding(.vertical, 2.5)
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(accentColor.opacity(0.18)))
         }
-        .buttonStyle(.plain)
-        .help("Click to clear selected region")
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Selected area actions")
     }
 
     private var micButton: some View {
@@ -1664,6 +1779,11 @@ public struct KiteHUDView: View {
                 Label("Select Screen Area (\(coordinator.settings.hotkeys.regionSelect.displayString))", systemImage: "viewfinder")
             }
             if coordinator.selectedRegion != nil {
+                Button {
+                    coordinator.snapSelectedRegionToShelf()
+                } label: {
+                    Label("Snap Area to File Shelf", systemImage: "tray.and.arrow.down")
+                }
                 Button {
                     coordinator.extractTextFromSelectedRegion()
                 } label: {
@@ -1903,6 +2023,11 @@ public struct KiteHUDView: View {
                 Text("Activity")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.72))
+                if coordinator.sessionRequestCount > 0 {
+                    Text("\(coordinator.sessionTotalTokens) tok · \(coordinator.lastResponseLatencyMs)ms")
+                        .font(.system(size: 10, weight: .regular, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.46))
+                }
                 Spacer()
                 Button {
                     showActivityDrawer = false

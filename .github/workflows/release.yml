@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag to build & publish (e.g. v0.6.0-alpha)'
+        description: 'Release tag to build & publish (e.g. v0.7.0-alpha)'
         required: true
         type: string
 
@@ -90,19 +90,28 @@ jobs:
           RELEASE_TAG="${{ steps.meta.outputs.tag }}" \
             ./scripts/package-release.sh
 
-      - name: Publish GitHub Release
+      - name: Publish or Update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
-          PRERELEASE_FLAG=""
-          if [[ "${{ steps.meta.outputs.prerelease }}" == "true" ]]; then
-            PRERELEASE_FLAG="--prerelease"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists — updating assets idempotently."
+            gh release upload "$TAG" \
+              "dist/Kite-${TAG}-macos.dmg" \
+              "dist/Kite-${TAG}-macos.zip" \
+              "dist/SHA256SUMS.txt" \
+              --clobber
+          else
+            PRERELEASE_FLAG=""
+            if [[ "${{ steps.meta.outputs.prerelease }}" == "true" ]]; then
+              PRERELEASE_FLAG="--prerelease"
+            fi
+            gh release create "$TAG" \
+              "dist/Kite-${TAG}-macos.dmg" \
+              "dist/Kite-${TAG}-macos.zip" \
+              "dist/SHA256SUMS.txt" \
+              --title "Kite ${TAG}" \
+              --generate-notes \
+              $PRERELEASE_FLAG
           fi
-          gh release create "$TAG" \
-            "dist/Kite-${TAG}-macos.dmg" \
-            "dist/Kite-${TAG}-macos.zip" \
-            "dist/SHA256SUMS.txt" \
-            --title "Kite ${TAG}" \
-            --generate-notes \
-            $PRERELEASE_FLAG

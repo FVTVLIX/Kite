@@ -3,7 +3,7 @@
 [![macOS CI](https://github.com/FVTVLIX/Kite/actions/workflows/ci.yml/badge.svg)](https://github.com/FVTVLIX/Kite/actions/workflows/ci.yml)
 
 > [!WARNING]
-> **Work in Progress (Early Alpha Preview — `v0.6.0-alpha`)**
+> **Work in Progress (Early Alpha Preview — `v0.7.0-alpha`)**
 > Kite is under active development. Features, animations, keyboard shortcuts, and internal APIs are still evolving, and you may encounter rough edges. Early testing, bug reports, and feedback are very welcome!
 
 A pure **Swift / SwiftUI** native macOS cursor companion and desktop action pilot — powered by **Google Gemini APIs**.
@@ -41,6 +41,8 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
 - **Pinned & Searchable Private Clipboard + AI Quick Actions**: Keeps the last 20 unpinned text/image clips strictly in memory (skipping password managers and concealed pasteboard types), persists pinned favorite text clips in `0600` JSON, and offers inline search, 1-click paste, or instant **Rewrite**, **Summarize**, **Explain**, and **Fix** actions.
 - **Notch Focus Timer & Up Next Calendar Strip**: Start 5m / 15m / 25m countdown timers (synced live into idle notch wings) and connect Apple Calendar (permission-gated) to see your next meeting with 1-click Google Meet / Zoom / Teams joining.
 - **Native Inline Live Voice Bar**: Real-time audio waveform, microphone mute toggle, screen-share toggle, live caption stream, and end button right inside the notch during Gemini Live Voice sessions.
+- **Instant Local Math, Unit Conversions & Slash Commands**: Type arithmetic (`245 * 1.0825`, `15% of 240`), unit conversions (`72F to C`, `10 km to mi`, `1024 MB to GB`), or slash commands (`/timer 15m`, `/open Safari`, `/snap`, `/ocr`, `/voice`, `/new`, `/clear`) with a `0ms` inline result pill, slash autocomplete palette, and **zero API cost**.
+- **Snap Region to File Shelf & Gemini Usage Meter**: Lasso any screen area (`⌥S`) to ask Kite, extract text offline via OCR, or snap straight to **Tray → Files**. View session request count, input/output tokens, and response latency inside the Activity Log and **Settings → Gemini**.
 - **Multiple Saved Chat Threads & Search**: Persists up to 30 saved conversations locally in `0600` JSON (auto-migrated from v1 single-thread history) with an in-notch conversation switcher and live search bar.
 - **Live Voice Dictation (`⌥D`)**: Dictate questions or commands directly into the prompt bar using macOS Speech Recognition, with automatic submit after a brief silence.
 - **Drag-to-Select Screen Region (`⌥S`)**: Lasso any chart, button, paragraph, or UI element to ask Kite specifically about that region.
@@ -163,6 +165,7 @@ Kite is being built iteratively toward a full-featured visual cursor companion a
 - [x] **Milestone 6: Public Release Polish & Distribution** — Native macOS Sequoia Settings, 3-step first-run onboarding wizard, Launch at Login (`SMAppService`), per-workflow `⌥1`–`⌥9` hotkeys, app-aware quick chips, pop-out iOS-style Notch Chat with clickable slides, post-action visual verification, Spotify/Music/Messages/Browser-tab tools, GitHub update checker, and macOS 15 GitHub Actions CI
 - [x] **Milestone 7 (`v0.5.0-alpha`): Liquid Glass Notch Workspace & Power Features** — Hardware-merged Liquid Glass notch with `Chat`/`Tray`/`Media`/`Style` tabs, streaming Markdown & copyable code blocks, Dynamic Island live activity wings, drag-and-drop File Shelf, privacy-filtered Clipboard History with AI quick actions, multi-thread saved chat search, custom global shortcut recorder, and app-specific auto-modes
 - [x] **Milestone 8 (`v0.6.0-alpha`): Vision OCR, Quick Look, Focus Timer, Calendar, Live Voice Bar & Release CI** — Flicker-free true notch-to-window morph animation, offline Apple `Vision` OCR, native macOS `QLPreviewPanel` previews, pinned & searchable clipboard, Focus/Pomodoro countdown timer synced to idle notch wings, permission-gated `EventKit` Up Next strip with meeting join links, inline Live Voice bar with mute toggle, and tag-triggered GitHub Actions release workflow
+- [x] **Milestone 9 (`v0.7.0-alpha`): Instant Local Tools, Slash Palette, Snap-to-Shelf & Usage Visibility** — Zero-latency local math/unit converter, `/` slash command autocomplete palette, 1-click Snap Region to File Shelf, Gemini `usageMetadata` token & latency meter, and idempotent release workflow
 
 ### Up Next
 - [ ] **Future: Automated Notarization & Beta Stabilization**
@@ -184,6 +187,7 @@ Sources/
     │   ├── AppDelegate.swift         # Menu bar item, single-instance guard, Edit menu, Settings window
     │   ├── ClipboardHistoryService.swift # In-memory history + 0600 pinned clips (skips password apps)
     │   ├── FocusTimerService.swift   # Countdown / Pomodoro timer synced to idle notch wings
+    │   ├── InstantCommandEngine.swift # 0ms local math, unit conversions & slash command palette
     │   ├── KiteCoordinator.swift     # Central state machine, cursor star, notch HUD, threads & auto-modes
     │   ├── LaunchAtLoginService.swift # Native SMAppService Launch at Login wrapper
     │   ├── MediaNowPlayingService.swift # On-demand Spotify & Apple Music Now Playing / controls
@@ -246,7 +250,7 @@ To create clean release archives (Universal `arm64` + `x86_64` `.dmg`, `.zip`, a
 ./scripts/package-release.sh
 
 # Optionally specify a version tag or signing identity
-RELEASE_TAG="v0.6.0-alpha" CODESIGN_IDENTITY="Developer ID Application: ..." ./scripts/package-release.sh
+RELEASE_TAG="v0.7.0-alpha" CODESIGN_IDENTITY="Developer ID Application: ..." ./scripts/package-release.sh
 
 # Optionally notarize & staple with an Apple notarytool keychain profile
 NOTARY_PROFILE="kite-notary" ./scripts/package-release.sh

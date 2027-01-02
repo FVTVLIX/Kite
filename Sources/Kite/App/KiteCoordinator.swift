@@ -110,6 +110,32 @@ public final class KiteCoordinator: ObservableObject {
     // Milestone 6: In-App GitHub Release Update Checker
     @Published public var updateStatus: UpdateCheckStatus = .idle
 
+    // Session Gemini Token & Latency Visibility (BYO-Key)
+    @Published public var sessionPromptTokens: Int = 0
+    @Published public var sessionOutputTokens: Int = 0
+    @Published public var sessionRequestCount: Int = 0
+    @Published public var lastResponseLatencyMs: Int = 0
+
+    public var sessionTotalTokens: Int {
+        sessionPromptTokens + sessionOutputTokens
+    }
+
+    public func recordTurnUsage(_ usage: GeminiUsageMetadata?, latencyMs: Int) {
+        sessionRequestCount += 1
+        lastResponseLatencyMs = max(0, latencyMs)
+        if let usage {
+            sessionPromptTokens += usage.promptTokens
+            sessionOutputTokens += usage.outputTokens
+        }
+    }
+
+    public func resetSessionUsage() {
+        sessionPromptTokens = 0
+        sessionOutputTokens = 0
+        sessionRequestCount = 0
+        lastResponseLatencyMs = 0
+    }
+
     // Permissions status (refreshed on open / demand)
     @Published public var hasScreenPermission: Bool = false
     @Published public var hasAccessibilityPermission: Bool = false
@@ -1123,6 +1149,85 @@ public final class KiteCoordinator: ObservableObject {
         }
     }
 
+    public func snapSelectedRegionToShelf() {
+        guard let region = selectedRegion else {
+            beginRegionSelect()
+            return
+        }
+        performNotchHaptic(.alignment)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let snapshot = try await self.screenService.captureSnapshot(
+                    settings: self.settings,
+                    preferredApp: self.lastExternalApp,
+                    overrideCursorPoint: self.pinnedCursorPoint,
+                    highlightRegion: region
+                )
+                guard let image = NSImage(data: snapshot.jpegData) else { return }
+                let snapName = "Snap-\(Int(Date().timeIntervalSince1970)).png"
+                if self.shelfStore.addImage(image, name: snapName) != nil {
+                    self.selectedRegion = nil
+                    self.selectedNotchTab = .tray
+                    self.performNotchHaptic(.generic)
+                    self.cursorBubbleText = "Saved snap to File Shelf"
+                    self.scheduleBubbleAutoHide(for: self.cursorBubbleText, isQuickActionCompletion: true)
+                }
+            } catch {
+                self.cursorBubbleText = "Could not capture selection"
+                self.scheduleBubbleAutoHide(for: self.cursorBubbleText, isQuickActionCompletion: true)
+            }
+        }
+    }
+
+    @discardableResult
+    public func executeInstantCommand(_ command: InstantCommandResult) -> Bool {
+        switch command {
+        case .math(_, let formatted), .unitConversion(_, let formatted):
+            clipboardService.recordExtractedText(formatted, sourceLabel: "Kite Calc")
+            promptText = ""
+            performNotchHaptic(.generic)
+            cursorBubbleText = "Copied \(formatted)"
+            scheduleBubbleAutoHide(for: cursorBubbleText, isQuickActionCompletion: true)
+            return true
+        case .timer(let minutes, let label):
+            focusTimer.start(minutes: minutes, label: label)
+            promptText = ""
+            selectedNotchTab = .media
+            performNotchHaptic(.generic)
+            return true
+        case .openApp(let name):
+            promptText = ""
+            performNotchHaptic(.alignment)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let action = DesktopAction(kind: .openApp(name: name), intent: "Open \(name)")
+                _ = try? await self.inputExecutor.execute(action, displayBounds: .zero)
+            }
+            return true
+        case .builtInSlash(let action):
+            promptText = ""
+            performNotchHaptic(.alignment)
+            switch action {
+            case .ocr:
+                if selectedRegion != nil {
+                    extractTextFromSelectedRegion()
+                } else {
+                    beginRegionSelect()
+                }
+            case .snap:
+                snapSelectedRegionToShelf()
+            case .voice:
+                toggleLiveSession()
+            case .newChat:
+                startNewChat()
+            case .clearHighlights:
+                dismissBubbleAndHighlights()
+            }
+            return true
+        }
+    }
+
     public func startNewChat() {
         talkBackEngine.stop()
         stopGuidedTour(returnToCursor: true)
@@ -1612,6 +1717,13 @@ public final class KiteCoordinator: ObservableObject {
         let rawTrimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsToSend = pendingAttachments
         guard !rawTrimmed.isEmpty || !attachmentsToSend.isEmpty else { return }
+
+        // Execute 0ms local math, unit conversions, and built-in slash commands without calling Gemini
+        if attachmentsToSend.isEmpty, let instant = InstantCommandEngine.evaluate(rawTrimmed) {
+            executeInstantCommand(instant)
+            return
+        }
+
         let trimmed = rawTrimmed.isEmpty
             ? "Explain and help me with the attached file(s)."
             : rawTrimmed
@@ -1905,6 +2017,7 @@ public final class KiteCoordinator: ObservableObject {
                 try Task.checkCancellation()
 
                 self.state = .thinking("Thinking…")
+                let requestStart = Date()
                 let output = try await self.computerUseAgent.streamNextActions(
                     goal: goal,
                     mode: .guide,
@@ -1921,6 +2034,8 @@ public final class KiteCoordinator: ObservableObject {
                         }
                     }
                 )
+                let elapsedMs = Int(Date().timeIntervalSince(requestStart) * 1000.0)
+                self.recordTurnUsage(output.usage, latencyMs: elapsedMs)
 
                 try Task.checkCancellation()
 
@@ -2086,6 +2201,7 @@ public final class KiteCoordinator: ObservableObject {
                     previousWindowTitle = snapshot.activeWindowTitle
                     lastStepExecutedGUIInput = false
 
+                    let requestStart = Date()
                     let turn = try await self.computerUseAgent.streamNextActions(
                         goal: goal,
                         mode: effectiveMode,
@@ -2102,6 +2218,8 @@ public final class KiteCoordinator: ObservableObject {
                             }
                         }
                     )
+                    let elapsedMs = Int(Date().timeIntervalSince(requestStart) * 1000.0)
+                    self.recordTurnUsage(turn.usage, latencyMs: elapsedMs)
 
                     try Task.checkCancellation()
 

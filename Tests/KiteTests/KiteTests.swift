@@ -1692,4 +1692,66 @@ final class KiteTests: XCTestCase {
         )
         XCTAssertEqual(soonEvent.relativeStartText(now: now), "In 15m")
     }
+
+    func testInstantCommandEngineMathConversionsAndSlashCommands() {
+        // Math
+        XCTAssertEqual(InstantCommandEngine.evaluate("245 * 1.0825"), .math(expression: "245 * 1.0825", formatted: "265.2125"))
+        XCTAssertEqual(InstantCommandEngine.evaluate("(10 + 5) * 3"), .math(expression: "(10 + 5) * 3", formatted: "45"))
+        XCTAssertEqual(InstantCommandEngine.evaluate("15% of 240"), .math(expression: "15% of 240", formatted: "36"))
+        XCTAssertEqual(InstantCommandEngine.evaluate("2^10"), .math(expression: "2^10", formatted: "1024"))
+        XCTAssertNil(InstantCommandEngine.evaluate("42"))
+        XCTAssertNil(InstantCommandEngine.evaluate("2027-01-01"))
+
+        // Unit conversions
+        XCTAssertEqual(InstantCommandEngine.evaluate("72F to C"), .unitConversion(input: "72F to C", formatted: "22.22 °C"))
+        XCTAssertEqual(InstantCommandEngine.evaluate("1024 MB to GB"), .unitConversion(input: "1024 MB to GB", formatted: "1 GB"))
+        if case .unitConversion(_, let formatted)? = InstantCommandEngine.evaluate("10 km to mi") {
+            XCTAssertTrue(formatted.hasPrefix("6.213") && formatted.hasSuffix("mi"), "Got: \(formatted)")
+        } else {
+            XCTFail("Expected km to mi conversion")
+        }
+
+        // Slash commands
+        XCTAssertEqual(InstantCommandEngine.evaluate("/timer 15m Deep Work"), .timer(minutes: 15, label: "Deep Work"))
+        XCTAssertEqual(InstantCommandEngine.evaluate("/open Safari"), .openApp(name: "Safari"))
+        XCTAssertEqual(InstantCommandEngine.evaluate("/snap"), .builtInSlash(.snap))
+        XCTAssertEqual(InstantCommandEngine.evaluate("/ocr"), .builtInSlash(.ocr))
+
+        let suggestions = InstantCommandEngine.slashSuggestions(for: "/t", workflows: [])
+        XCTAssertTrue(suggestions.contains(where: { $0.trigger == "/timer" }))
+        XCTAssertTrue(InstantCommandEngine.slashSuggestions(for: "/timer 15", workflows: []).isEmpty)
+    }
+
+    func testGeminiUsageMetadataParsingFromSSEAndResponse() {
+        let sseWithUsage = #"data: {"candidates":[{"content":{"parts":[{"text":"Done!"}]}}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":35,"totalTokenCount":155}}"#
+        let parsed = GeminiComputerUseAgent.parseSSEDataLine(sseWithUsage)
+        XCTAssertEqual(parsed?.text, "Done!")
+        XCTAssertEqual(parsed?.usage, GeminiUsageMetadata(promptTokens: 120, outputTokens: 35, totalTokens: 155))
+
+        // Trailing usage-only chunk with no candidates
+        let usageOnlySSE = #"data: {"usageMetadata":{"promptTokenCount":200,"candidatesTokenCount":45,"totalTokenCount":245}}"#
+        let usageOnly = GeminiComputerUseAgent.parseSSEDataLine(usageOnlySSE)
+        XCTAssertEqual(usageOnly?.text, "")
+        XCTAssertEqual(usageOnly?.usage, GeminiUsageMetadata(promptTokens: 200, outputTokens: 45, totalTokens: 245))
+    }
+
+    @MainActor
+    func testCoordinatorSessionTokenTrackingAndReset() {
+        let coord = KiteCoordinator()
+        XCTAssertEqual(coord.sessionRequestCount, 0)
+        XCTAssertEqual(coord.sessionTotalTokens, 0)
+
+        coord.recordTurnUsage(GeminiUsageMetadata(promptTokens: 100, outputTokens: 25, totalTokens: 125), latencyMs: 640)
+        coord.recordTurnUsage(GeminiUsageMetadata(promptTokens: 80, outputTokens: 40, totalTokens: 120), latencyMs: 420)
+        XCTAssertEqual(coord.sessionRequestCount, 2)
+        XCTAssertEqual(coord.sessionPromptTokens, 180)
+        XCTAssertEqual(coord.sessionOutputTokens, 65)
+        XCTAssertEqual(coord.sessionTotalTokens, 245)
+        XCTAssertEqual(coord.lastResponseLatencyMs, 420)
+
+        coord.resetSessionUsage()
+        XCTAssertEqual(coord.sessionRequestCount, 0)
+        XCTAssertEqual(coord.sessionTotalTokens, 0)
+        XCTAssertEqual(coord.lastResponseLatencyMs, 0)
+    }
 }

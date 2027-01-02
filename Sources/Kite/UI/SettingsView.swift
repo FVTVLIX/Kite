@@ -467,6 +467,43 @@ public struct SettingsView: View {
                     .disabled(isFetchingModels)
                 }
             }
+
+            Section {
+                HStack {
+                    Label("Session Requests", systemImage: "arrow.up.arrow.down")
+                    Spacer()
+                    Text("\(coordinator.sessionRequestCount)")
+                        .font(.body.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    Label("Tokens (In / Out)", systemImage: "number")
+                    Spacer()
+                    Text("\(coordinator.sessionPromptTokens) / \(coordinator.sessionOutputTokens)")
+                        .font(.body.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    Label("Last Latency", systemImage: "speedometer")
+                    Spacer()
+                    Text(coordinator.lastResponseLatencyMs > 0 ? "\(coordinator.lastResponseLatencyMs) ms" : "—")
+                        .font(.body.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                HStack {
+                    Text("Session Usage")
+                    Spacer()
+                    Button("Reset") {
+                        coordinator.resetSessionUsage()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption.weight(.medium))
+                    .disabled(coordinator.sessionRequestCount == 0)
+                }
+            } footer: {
+                Text("Tracks usage reported by Gemini during the current app session.")
+            }
         }
         .formStyle(.grouped)
     }

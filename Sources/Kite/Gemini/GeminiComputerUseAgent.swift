@@ -20,10 +20,35 @@ public enum GeminiAgentError: LocalizedError {
     }
 }
 
+public struct GeminiUsageMetadata: Equatable, Sendable {
+    public let promptTokens: Int
+    public let outputTokens: Int
+    public let totalTokens: Int
+
+    public init(promptTokens: Int, outputTokens: Int, totalTokens: Int) {
+        self.promptTokens = promptTokens
+        self.outputTokens = outputTokens
+        self.totalTokens = totalTokens
+    }
+}
+
 public struct GeminiTurnOutput: Sendable {
     public let text: String
     public let actions: [DesktopAction]
     public let rawFunctionCallNames: [String]
+    public let usage: GeminiUsageMetadata?
+
+    public init(
+        text: String,
+        actions: [DesktopAction],
+        rawFunctionCallNames: [String],
+        usage: GeminiUsageMetadata? = nil
+    ) {
+        self.text = text
+        self.actions = actions
+        self.rawFunctionCallNames = rawFunctionCallNames
+        self.usage = usage
+    }
 }
 
 /// Strictly-Google Gemini multimodal agent supporting both:
@@ -133,6 +158,7 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
         var accumulatedText = ""
         var accumulatedActions: [DesktopAction] = []
         var accumulatedCallNames: [String] = []
+        var latestUsage: GeminiUsageMetadata?
 
         for try await line in bytes.lines {
             try Task.checkCancellation()
@@ -148,6 +174,9 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             if !chunk.rawFunctionCallNames.isEmpty {
                 accumulatedCallNames.append(contentsOf: chunk.rawFunctionCallNames)
             }
+            if let usage = chunk.usage {
+                latestUsage = usage
+            }
         }
 
         let finalText = accumulatedText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -156,7 +185,8 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
         return GeminiTurnOutput(
             text: finalText,
             actions: accumulatedActions,
-            rawFunctionCallNames: accumulatedCallNames
+            rawFunctionCallNames: accumulatedCallNames,
+            usage: latestUsage
         )
     }
 
@@ -256,36 +286,49 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             return nil
         }
         // Reuse exact response parser without trimming intermediate whitespace inside streaming deltas
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let candidates = root["candidates"] as? [[String: Any]],
-              let first = candidates.first,
-              let content = first["content"] as? [String: Any],
-              let parts = content["parts"] as? [[String: Any]] else {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
 
+        let usage = parseUsageMetadata(from: root)
         var textDelta = ""
         var actions: [DesktopAction] = []
         var callNames: [String] = []
 
-        for part in parts {
-            // Skip internal model thought/reasoning parts on Gemini 2.5 thinking models
-            if (part["thought"] as? Bool) == true { continue }
-            if let text = part["text"] as? String {
-                textDelta += text
-            }
-            if let fn = part["functionCall"] as? [String: Any],
-               let name = fn["name"] as? String {
-                callNames.append(name)
-                let rawArgs = (fn["args"] as? [String: Any]) ?? [:]
-                let args = rawArgs.mapValues(JSONValue.fromFoundation)
-                if let action = parseFunctionCall(name: name, args: args, uiElements: uiElements) {
-                    actions.append(action)
+        if let candidates = root["candidates"] as? [[String: Any]],
+           let first = candidates.first,
+           let content = first["content"] as? [String: Any],
+           let parts = content["parts"] as? [[String: Any]] {
+            for part in parts {
+                // Skip internal model thought/reasoning parts on Gemini 2.5 thinking models
+                if (part["thought"] as? Bool) == true { continue }
+                if let text = part["text"] as? String {
+                    textDelta += text
+                }
+                if let fn = part["functionCall"] as? [String: Any],
+                   let name = fn["name"] as? String {
+                    callNames.append(name)
+                    let rawArgs = (fn["args"] as? [String: Any]) ?? [:]
+                    let args = rawArgs.mapValues(JSONValue.fromFoundation)
+                    if let action = parseFunctionCall(name: name, args: args, uiElements: uiElements) {
+                        actions.append(action)
+                    }
                 }
             }
+        } else if usage == nil {
+            return nil
         }
 
-        return GeminiTurnOutput(text: textDelta, actions: actions, rawFunctionCallNames: callNames)
+        return GeminiTurnOutput(text: textDelta, actions: actions, rawFunctionCallNames: callNames, usage: usage)
+    }
+
+    public static func parseUsageMetadata(from root: [String: Any]) -> GeminiUsageMetadata? {
+        guard let meta = root["usageMetadata"] as? [String: Any] else { return nil }
+        let prompt = (meta["promptTokenCount"] as? Int) ?? 0
+        let output = (meta["candidatesTokenCount"] as? Int) ?? 0
+        let total = (meta["totalTokenCount"] as? Int) ?? (prompt + output)
+        guard prompt > 0 || output > 0 || total > 0 else { return nil }
+        return GeminiUsageMetadata(promptTokens: prompt, outputTokens: output, totalTokens: total)
     }
 
     // MARK: - Request Builder
@@ -477,10 +520,12 @@ public final class GeminiComputerUseAgent: @unchecked Sendable {
             }
         }
 
+        let usage = parseUsageMetadata(from: root)
         return GeminiTurnOutput(
             text: textPieces.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines),
             actions: actions,
-            rawFunctionCallNames: callNames
+            rawFunctionCallNames: callNames,
+            usage: usage
         )
     }
 
