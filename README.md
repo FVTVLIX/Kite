@@ -3,7 +3,7 @@
 [![macOS CI](https://github.com/FVTVLIX/Kite/actions/workflows/ci.yml/badge.svg)](https://github.com/FVTVLIX/Kite/actions/workflows/ci.yml)
 
 > [!WARNING]
-> **Work in Progress (Early Alpha Preview — `v0.4.0-alpha`)**
+> **Work in Progress (Early Alpha Preview — `v0.5.0-alpha`)**
 > Kite is under active development. Features, animations, keyboard shortcuts, and internal APIs are still evolving, and you may encounter rough edges. Early testing, bug reports, and feedback are very welcome!
 
 A pure **Swift / SwiftUI** native macOS cursor companion and desktop action pilot — powered by **Google Gemini APIs**.
@@ -34,7 +34,12 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
 ### 1. Cursor-Attached Visual Companion
 - **Always-Visible Cursor Kite Star (Zero-Lag Native Tracking)**: A subtle, soft-tipped `24pt` 4-color Kite Star lives in its own lightweight `48×48` hardware-accelerated floating window driven directly by macOS mouse events (zero SwiftUI redraws during movement, zero full-screen WindowServer overdraw over browsers, and seamless multi-monitor support). It stays completely stationary while idle and animates (spins, glimmers, and shuffles colors) only when Kite is thinking, listening, or acting.
 - **Compact HeyClicky-Style Cursor Bubble & Fluid Hover-Tour**: Responses stream word-by-word (`streamGenerateContent?alt=sse`) inside a sleek `11.5pt` luminous color-shifting bubble right next to the Kite Star. For screen overviews (`guided_tour`), the Kite Star glides fluidly across 2–4 key areas with a protected hover hold, breathing contrast-halo highlights (`box_2d` grounded), and a smooth live-tracking return glide back to your cursor.
-- **Pop-Out iOS-Style Notch Chat & Smart Quick Chips**: Drops smoothly from the top notch with a slow-flowing 4-color perimeter glow and 3 app-aware 1-tap quick chips (tailored to Browsers, IDEs/Terminals, Comms, or selected regions). Once you start a conversation, it pops out into an elevated iOS Messages-style chat popover (bubbles on top, typing indicator, bottom composer, and persistent clickable tour/walkthrough slides you can replay anytime).
+- **Native Hardware-Merged macOS Liquid Glass Notch App**: Concave-ear `NotchIslandShape` backed by macOS 26 `.glassEffect` (with a clean macOS 15 fallback), camera-flanking wings (**Chat**, **Tray**, **Media**, **Style**), hover-to-open immediate focus, auto-hide on hover leave, trackpad Force Touch haptics, and live glass/tint/width/spring customization.
+- **Rich Markdown & Code Blocks in Chat Bubbles**: Streaming-safe rendering for headings, paragraphs, inline formatting & inline code, bullet/numbered lists, blockquotes, and dark SF Mono code blocks with a 1-click **Copy** button.
+- **Dynamic Island Live Activities (Compact Idle Notch Wings)**: When tucked away, compact matte-black wings flank the physical MacBook camera notch to show live Listening, Thinking, Automation step progress, Guided Tour progress, Speaking, or Now Playing — staying completely hidden (zero idle overhead) when dormant.
+- **Notch File Shelf / Holding Tray & Drag-and-Drop**: Drag files, screenshots, PDFs, or text onto the notch to ask Kite or park on the **Tray → Files** shelf, then drag parked files right back out into Mail, Slack, Messages, or Finder.
+- **Private Clipboard History + AI Quick Actions**: Keeps the last 20 text/image clips strictly in memory (automatically skipping password managers and concealed/transient pasteboard types) with 1-click paste or instant **Rewrite**, **Summarize**, **Explain**, and **Fix** actions.
+- **Multiple Saved Chat Threads & Search**: Persists up to 30 saved conversations locally in `0600` JSON (auto-migrated from v1 single-thread history) with an in-notch conversation switcher and live search bar.
 - **Live Voice Dictation (`⌥D`)**: Dictate questions or commands directly into the prompt bar using macOS Speech Recognition, with automatic submit after a brief silence.
 - **Drag-to-Select Screen Region (`⌥S`)**: Lasso any chart, button, paragraph, or UI element to ask Kite specifically about that region.
 - **Single-Focus Ask & Highlight + Interactive Visual Walkthroughs**: Understands what is directly under your pointer (using system-wide cursor hit-testing) and highlights a single focused area without clutter. Ask *"walk me through…"* or *"show me step by step…"* to step through complex apps one highlighted control and directional arrow at a time (`Prev` / `Next` / `Done`).
@@ -64,23 +69,23 @@ Kite brings two ideas together in one lightweight native Mac app (**zero Python,
 - **Interactive Safety Gate**: Requires your explicit approval before executing sensitive or destructive actions (such as `Pay`, `Purchase`, `Delete`, `Send`, or typing into password fields).
 - **Human Takeover & Instant Kill Switch**: Moving your mouse during automation pauses execution immediately, and pressing **`⌥Esc`** aborts any active run on the spot.
 - **Direct-to-Google Architecture**: No intermediary backend servers, no analytics, and no telemetry. Kite talks directly from your Mac to Google's Gemini APIs using your own credentials.
-- **Native 4-Tab macOS Settings, Launch at Login & Per-Workflow Hotkeys**:
-  - Clean macOS Sequoia `.formStyle(.grouped)` rounded bubble Settings organized across **General**, **Gemini**, **Memory**, and **Privacy** tabs.
-  - Native **Launch Kite at Login** (`SMAppService`), **3-step Welcome Guide**, **GitHub Releases Update Checker**, **Star Size & Bubble Speed sliders**, and global **`⌥1`–`⌥9`** hotkeys for any saved workflow.
+- **Native 5-Tab macOS Settings, Custom Shortcut Recorder & App Auto-Modes**:
+  - Clean macOS Sequoia `.formStyle(.grouped)` Settings organized across **General**, **Gemini**, **Memory**, **Shortcuts**, and **Privacy** tabs.
+  - Rebindable global shortcuts (`⌥Space`, `⌥D`, `⌥S`, `⌥Esc`) with a native key recorder, per-app mode & custom instruction rules that auto-switch as you change apps, **Launch Kite at Login** (`SMAppService`), **3-step Welcome Guide**, **GitHub Releases Update Checker**, **Star Size & Bubble Speed sliders**, and global **`⌥1`–`⌥9`** hotkeys for any saved workflow.
 
 ---
 
 ## Keyboard Shortcuts & Controls
 
-| Shortcut / Gesture | Action |
+| Shortcut / Gesture | Action (Customizable in Settings → Shortcuts) |
 | :--- | :--- |
-| **`⌥Space`** | Show / hide the Top-Notch prompt capsule |
+| **`⌥Space`** | Show / hide the Top-Notch Liquid Glass window |
 | **`⌥D`** | Start / stop live voice dictation directly into the prompt bar |
 | **`⌥S`** | Drag-select a screen area to ask Kite about |
 | **`⌥1` – `⌥9`** | Run any custom saved workflow bound to that shortcut in Settings → Memory |
 | **`Esc`** | Dismiss active bubble/highlight (press again to hide the notch bar; cursor Kite Star stays visible) |
 | **`⌥Esc`** | Emergency kill switch — immediately stops active automation or voice sessions |
-| **Hover top notch** | Opens Kite immediately ready to type (auto-hides on hover leave); drag files/images onto the notch to attach |
+| **Hover top notch** | Opens Kite immediately ready to type (auto-hides on hover leave); drag files/images onto the notch to ask Kite or park on the Tray shelf |
 | **Menu bar Kite Star** | Quick access to Settings, Live Voice toggle, cursor visibility, and Quit |
 
 ---
@@ -153,7 +158,8 @@ Kite is being built iteratively toward a full-featured visual cursor companion a
 - [x] **Milestone 3: Native macOS App & System Integrations** — Apple Notes, Reminders, Calendar, Mail drafts, Finder reveal, Apple Shortcuts, and clipboard-preserving in-place text insertion
 - [x] **Milestone 4: Persistent Local Memory & Custom Saved Workflows** — Private local `0600` memory (*"remember this"* / *"forget…"*) + reusable `/trigger` custom workflows with Settings & menu integration
 - [x] **Milestone 5: Deeper Visual Companion & Multi-Step Autonomy** — Interactive step-by-step visual walkthrough callouts & directional arrows (`show_walkthrough`), inline Pause / Resume / Step-Through controls for multi-step runs, active browser tab URL awareness (with token sanitization), and smart multi-display notch/monitor adaptation
-- [x] **Milestone 6: Public Release Polish & Distribution** — Native 4-tab macOS Sequoia Settings, 3-step first-run onboarding wizard, Launch at Login (`SMAppService`), per-workflow `⌥1`–`⌥9` hotkeys, app-aware quick chips, pop-out iOS-style Notch Chat with clickable slides, post-action visual verification, Spotify/Music/Messages/Browser-tab tools, GitHub update checker, and green macOS 15 GitHub Actions CI
+- [x] **Milestone 6: Public Release Polish & Distribution** — Native macOS Sequoia Settings, 3-step first-run onboarding wizard, Launch at Login (`SMAppService`), per-workflow `⌥1`–`⌥9` hotkeys, app-aware quick chips, pop-out iOS-style Notch Chat with clickable slides, post-action visual verification, Spotify/Music/Messages/Browser-tab tools, GitHub update checker, and macOS 15 GitHub Actions CI
+- [x] **Milestone 7 (`v0.5.0-alpha`): Liquid Glass Notch Workspace & Power Features** — Hardware-merged Liquid Glass notch with `Chat`/`Tray`/`Media`/`Style` tabs, streaming Markdown & copyable code blocks, Dynamic Island live activity wings, drag-and-drop File Shelf, privacy-filtered Clipboard History with AI quick actions, multi-thread saved chat search, custom global shortcut recorder, and app-specific auto-modes
 
 ### Up Next
 - [ ] **Future: Automated Notarization & Beta Stabilization**
@@ -173,7 +179,11 @@ Sources/
 └── Kite/
     ├── App/
     │   ├── AppDelegate.swift         # Menu bar item, single-instance guard, Edit menu, Settings window
-    │   └── KiteCoordinator.swift     # Central state machine, cursor star vs. notch HUD, SSE & Live orchestration
+    │   ├── ClipboardHistoryService.swift # In-memory private clipboard history (skips concealed/password apps)
+    │   ├── KiteCoordinator.swift     # Central state machine, cursor star, notch HUD, threads & auto-modes
+    │   ├── LaunchAtLoginService.swift # Native SMAppService Launch at Login wrapper
+    │   ├── MediaNowPlayingService.swift # On-demand Spotify & Apple Music Now Playing / controls
+    │   └── SmartContextSuggestions.swift # App-aware quick action suggestions
     ├── Auth/
     │   └── GoogleAuthManager.swift   # Keychain + 0600 fallback, Vertex AI OAuth, /v1beta/models discovery
     ├── Audio/
@@ -192,14 +202,19 @@ Sources/
     │   ├── GlobalHotkeyManager.swift       # Carbon global hotkeys (⌥Space, ⌥D, ⌥S, ⌥Esc)
     │   └── MacOSIntegrationTools.swift     # Notes, Reminders, Calendar, Mail drafts, Finder, Shortcuts
     ├── Memory/
-    │   └── MemoryAndWorkflowStore.swift    # Private 0600 local memory & /trigger workflow persistence
+    │   ├── ChatHistoryStore.swift    # Multi-thread 0600 local chat history (with v1 auto-migration)
+    │   ├── MemoryAndWorkflowStore.swift    # Private 0600 local memory & /trigger workflow persistence
+    │   └── NotchShelfStore.swift     # Persistent 0600 Notch File Shelf metadata & managed image copies
     ├── Models/
-    │   └── Models.swift              # Core data models, settings, actions, annotations
+    │   └── Models.swift              # Core data models, settings, hotkeys, auto-mode rules, threads
     ├── UI/
-    │   ├── KiteHUDPanel.swift        # Top-Notch prompt capsule, autopilot controls & walkthrough bar
+    │   ├── KiteHUDPanel.swift        # Hardware-merged Liquid Glass notch window & thread search drawer
+    │   ├── MarkdownMessageView.swift # Streaming-safe Markdown & copyable SF Mono code block renderer
+    │   ├── NotchLiveActivityView.swift # Compact idle camera-notch live activity wings
+    │   ├── NotchTrayTabView.swift    # File Shelf & Private Clipboard UI with drag-out & AI actions
     │   ├── OnboardingView.swift      # 3-step first-run guided setup wizard
-    │   ├── OverlayWindowController.swift   # Dedicated zero-redraw star window, on-demand overlay & notch HUD
-    │   ├── SettingsView.swift        # Auth, permissions, memory, workflows, customization & updates
+    │   ├── OverlayWindowController.swift   # Zero-redraw star window, live activity wings & notch HUD
+    │   ├── SettingsView.swift        # 5-tab Settings (General, Gemini, Memory, Shortcuts, Privacy)
     │   └── SparkleCompanionView.swift      # Cursor Kite Star, streaming cursor bubble, region lasso
     └── Updates/
         └── ReleaseUpdateChecker.swift      # Zero-dependency GitHub Releases update checker
@@ -224,7 +239,7 @@ To create clean release archives (Universal `arm64` + `x86_64` `.dmg`, `.zip`, a
 ./scripts/package-release.sh
 
 # Optionally specify a version tag or signing identity
-RELEASE_TAG="v0.4.0-alpha" CODESIGN_IDENTITY="Developer ID Application: ..." ./scripts/package-release.sh
+RELEASE_TAG="v0.5.0-alpha" CODESIGN_IDENTITY="Developer ID Application: ..." ./scripts/package-release.sh
 
 # Optionally notarize & staple with an Apple notarytool keychain profile
 NOTARY_PROFILE="kite-notary" ./scripts/package-release.sh

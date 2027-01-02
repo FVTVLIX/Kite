@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_CONFIG="${1:-release}"
 APP_NAME="Kite"
-APP_VERSION="${APP_VERSION:-0.4.0}"
+APP_VERSION="${APP_VERSION:-0.5.0}"
 APP_BUILD="${APP_BUILD:-1}"
 APP_BUNDLE="${INSTALL_DIR:-$HOME/Applications}/${APP_NAME}.app"
 ENTITLEMENTS_PATH="$ROOT_DIR/scripts/Kite.entitlements"
