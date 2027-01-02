@@ -1011,6 +1011,8 @@ final class KiteTests: XCTestCase {
         let expectedWidth = coord.settings.notchSize.panelWidth
         XCTAssertEqual(controller.debugHUDPanelFrame?.width ?? 0, expectedWidth, accuracy: 0.5)
         XCTAssertEqual(controller.debugHUDPanelAlpha ?? -1, 0, accuracy: 0.01)
+        XCTAssertEqual(controller.debugHUDAnimationBehavior, NSWindow.AnimationBehavior.none)
+        XCTAssertEqual(controller.debugHUDIsRestorable, false)
 
         controller.setNotchPresentation(.peeking)
         let peekFrame = controller.debugHUDPanelFrame

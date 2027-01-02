@@ -88,16 +88,25 @@ public struct KiteHUDView: View {
 
     private var islandAnimation: Animation {
         if !isShown {
-            return .spring(response: 0.26, dampingFraction: 0.84, blendDuration: 0.05)
+            return .spring(response: 0.24, dampingFraction: 0.88, blendDuration: 0.04)
         }
         switch coordinator.settings.notchAnimationStyle {
         case .bouncy:
-            return .spring(response: 0.42, dampingFraction: 0.68, blendDuration: 0.08)
+            return .spring(response: 0.38, dampingFraction: 0.74, blendDuration: 0.06)
         case .smooth:
-            return .spring(response: 0.38, dampingFraction: 0.86, blendDuration: 0.08)
+            return .spring(response: 0.34, dampingFraction: 0.88, blendDuration: 0.06)
         case .snappy:
-            return .spring(response: 0.28, dampingFraction: 0.76, blendDuration: 0.05)
+            return .spring(response: 0.25, dampingFraction: 0.80, blendDuration: 0.04)
         }
+    }
+
+    private static var usesNativeMacOS26Glass: Bool {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            return true
+        }
+        #endif
+        return false
     }
 
     private var accentColor: Color {
@@ -130,24 +139,23 @@ public struct KiteHUDView: View {
 
     public var body: some View {
         let topInset = notchMetrics.hasPhysicalNotch ? notchMetrics.notchHeight : 0
+        let wingBandHeight: CGFloat = topInset > 0 ? max(36, topInset) : 38
+        let tuckedOffsetY: CGFloat = -(adaptiveBodyHeight + wingBandHeight + 18)
 
         VStack(spacing: 0) {
-            // Pure spring scale + offset + opacity (zero .blur() and zero .onHover on the Liquid Glass view = zero flicker!)
+            // Pure unified 1:1 vertical emergence from behind the top bezel
+            // (eliminates non-uniform scale squash ghosting and macOS 26 glass layer desync!)
             hardwareNotchIsland(topNotchInset: topInset)
-                .scaleEffect(
-                    x: isShown ? 1.0 : 0.46,
-                    y: isShown ? 1.0 : 0.16,
-                    anchor: .top
-                )
-                .offset(y: isShown ? 0 : -10)
+                .offset(y: isShown ? 0 : tuckedOffsetY)
                 .opacity(isShown ? 1.0 : 0.0)
                 .animation(islandAnimation, value: isShown)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .clipped()
         .environment(\.colorScheme, .dark)
-        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: adaptiveBodyHeight)
-        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: cardWidth)
+        .animation(isShown ? .spring(response: 0.34, dampingFraction: 0.82) : nil, value: adaptiveBodyHeight)
+        .animation(isShown ? .spring(response: 0.34, dampingFraction: 0.82) : nil, value: cardWidth)
         .animation(.spring(response: 0.28, dampingFraction: 0.82), value: coordinator.selectedNotchTab)
         .animation(.easeOut(duration: 0.16), value: hasPromptText)
         .animation(.spring(response: 0.28, dampingFraction: 0.84), value: coordinator.chatMessages.count)
@@ -165,13 +173,14 @@ public struct KiteHUDView: View {
             if newValue == .hidden {
                 isPromptFocused = false
                 showThreadsDrawer = false
+            } else if coordinator.selectedNotchTab == .chat {
+                // Attach NSTextField field editor invisibly BEFORE alphaValue flips to 1
+                isPromptFocused = true
             }
         }
         .onChange(of: notchMetrics.isPresented) { _, presented in
-            if presented && coordinator.selectedNotchTab == .chat {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
-                    isPromptFocused = true
-                }
+            if presented && coordinator.selectedNotchTab == .chat && !isPromptFocused {
+                isPromptFocused = true
             }
         }
         .onChange(of: coordinator.selectedNotchTab) { _, newTab in
@@ -249,7 +258,7 @@ public struct KiteHUDView: View {
             }
         }
         .clipShape(islandShape)
-        .shadow(color: .black.opacity(0.32), radius: 24, x: 0, y: 14)
+        .modifier(NotchIslandShadowModifier(usesNativeLiquidGlass: Self.usesNativeMacOS26Glass))
         .padding(.top, isMergedNotch ? 0 : 4)
         .onDrop(of: [.fileURL, .image, .utf8PlainText], isTargeted: $isDropTargeted) { providers in
             handleNotchDrop(providers: providers)
@@ -2193,6 +2202,19 @@ private struct AnimatedNotchSpectrumBars: View {
 }
 
 // MARK: - Native macOS 26 Liquid Glass Backdrop (Non-Nested, Safe on macOS 26 & macOS 15 CI)
+
+private struct NotchIslandShadowModifier: ViewModifier {
+    let usesNativeLiquidGlass: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if usesNativeLiquidGlass {
+            content
+        } else {
+            content.shadow(color: .black.opacity(0.32), radius: 24, x: 0, y: 14)
+        }
+    }
+}
 
 private struct LiquidGlassBackdropView<S: InsettableShape>: View {
     let style: NotchGlassStyle

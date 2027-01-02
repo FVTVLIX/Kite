@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 /// Borderless floating panel docked at the MacBook Top Notch that accepts keyboard input,
@@ -336,6 +337,8 @@ public final class OverlayWindowController {
         win.isOpaque = false
         win.hasShadow = false
         win.ignoresMouseEvents = true
+        win.animationBehavior = .none
+        win.isRestorable = false
         win.level = .screenSaver
         win.minSize = KiteCursorStarView.compactSize
         win.maxSize = NSSize(width: 440, height: 340)
@@ -358,6 +361,8 @@ public final class OverlayWindowController {
         win.isOpaque = false
         win.hasShadow = false
         win.ignoresMouseEvents = true
+        win.animationBehavior = .none
+        win.isRestorable = false
         win.level = .screenSaver
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let hosting = NSHostingView(rootView: KiteOverlayView(coordinator: coordinator))
@@ -392,6 +397,8 @@ public final class OverlayWindowController {
         panel.isOpaque = false
         panel.alphaValue = 0
         panel.hasShadow = false
+        panel.animationBehavior = .none
+        panel.isRestorable = false
         panel.isMovableByWindowBackground = false
         panel.level = .statusBar
         panel.hidesOnDeactivate = false
@@ -445,18 +452,22 @@ public final class OverlayWindowController {
 
         if previous == .hidden {
             if !panel.isVisible {
-                // Keep window invisible while SwiftUI commits the tucked layout at exact notch coordinates;
-                // then reveal alphaValue = 1 and trigger the spring bloom together on the next frame.
+                // Keep window invisible while SwiftUI commits the tucked layout at exact notch coordinates
+                // and WindowServer / NSGlassEffectView allocates backing surfaces; then reveal atomically.
                 notchMetrics.isPresented = false
                 panel.alphaValue = 0
                 if panel.frame != finalFrame {
                     panel.setFrame(finalFrame, display: false)
                 }
                 panel.contentView?.layoutSubtreeIfNeeded()
+                CATransaction.flush()
                 presentAnimationTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 16_000_000)
+                    try? await Task.sleep(nanoseconds: 34_000_000)
                     guard !Task.isCancelled, let self, self.currentNotchPresentation != .hidden else { return }
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
                     self.hudPanel?.alphaValue = 1
+                    CATransaction.commit()
                     self.notchMetrics.isPresented = true
                 }
             } else {
@@ -512,6 +523,8 @@ public final class OverlayWindowController {
         panel.isOpaque = false
         panel.alphaValue = 0
         panel.hasShadow = false
+        panel.animationBehavior = .none
+        panel.isRestorable = false
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let hosting = FirstMouseHostingView(
@@ -625,6 +638,14 @@ public final class OverlayWindowController {
 
     public var debugHUDPanelAlpha: CGFloat? {
         hudPanel?.alphaValue
+    }
+
+    public var debugHUDAnimationBehavior: NSWindow.AnimationBehavior? {
+        hudPanel?.animationBehavior
+    }
+
+    public var debugHUDIsRestorable: Bool? {
+        hudPanel?.isRestorable
     }
 
     public var debugLiveActivityVisible: Bool {
