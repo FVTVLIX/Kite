@@ -1754,4 +1754,72 @@ final class KiteTests: XCTestCase {
         XCTAssertEqual(coord.sessionTotalTokens, 0)
         XCTAssertEqual(coord.lastResponseLatencyMs, 0)
     }
+
+    func testMarkdownTableParsingAndSyntaxHighlighting() {
+        let md = """
+        Summary:
+        | Feature | Status |
+        | --- | --- |
+        | OCR | Ready |
+        | Tables | Ready |
+        """
+        let blocks = MarkdownMessageParser.parse(md)
+        XCTAssertEqual(blocks, [
+            .paragraph(id: 0, text: "Summary:"),
+            .table(
+                id: 1,
+                headers: ["Feature", "Status"],
+                rows: [
+                    ["OCR", "Ready"],
+                    ["Tables", "Ready"]
+                ]
+            )
+        ])
+
+        let sample = "let x = 42 // note\nlet s = \"hi\""
+        let highlighted = MarkdownSyntaxHighlighter.highlight(code: sample, language: "swift")
+        XCTAssertEqual(String(highlighted.characters), sample)
+        XCTAssertGreaterThan(Array(highlighted.runs).count, 3)
+    }
+
+    func testMediaNowPlayingExtendedMetadataParsingAndProgress() {
+        let extended = MediaNowPlayingService.parseDelimitedPlayerOutput(
+            "playing|||Midnight City|||M83|||Hurry Up|||105|||210000|||https://i.scdn.co/image/abc123",
+            appName: "Spotify"
+        )
+        XCTAssertEqual(extended?.title, "Midnight City")
+        XCTAssertEqual(extended?.positionSeconds ?? 0, 105.0, accuracy: 0.1)
+        XCTAssertEqual(extended?.durationSeconds ?? 0, 210.0, accuracy: 0.1)
+        XCTAssertEqual(extended?.progress ?? 0, 0.5, accuracy: 0.01)
+        XCTAssertEqual(extended?.formattedPosition, "1:45")
+        XCTAssertEqual(extended?.formattedDuration, "3:30")
+        XCTAssertEqual(extended?.artworkURL?.absoluteString, "https://i.scdn.co/image/abc123")
+
+        // Legacy 4-field format remains supported
+        let legacy = MediaNowPlayingService.parseDelimitedPlayerOutput(
+            "paused|||Starboy|||The Weeknd|||Starboy",
+            appName: "Music"
+        )
+        XCTAssertEqual(legacy?.title, "Starboy")
+        XCTAssertEqual(legacy?.durationSeconds, 0)
+        XCTAssertNil(legacy?.artworkURL)
+    }
+
+    func testChatMessageAttachmentThumbnailsRoundTripCodable() throws {
+        let thumb = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+        let msg = KiteChatMessage(
+            role: .user,
+            text: "What is this?",
+            attachmentNames: ["shot.png"],
+            attachmentThumbnails: [thumb]
+        )
+        let encoded = try JSONEncoder().encode(msg)
+        let decoded = try JSONDecoder().decode(KiteChatMessage.self, from: encoded)
+        XCTAssertEqual(decoded.attachmentThumbnails, [thumb])
+
+        // Legacy JSON without attachmentThumbnails decodes cleanly
+        let legacyJSON = #"{"role":"user","text":"hello"}"#.data(using: .utf8)!
+        let legacyDecoded = try JSONDecoder().decode(KiteChatMessage.self, from: legacyJSON)
+        XCTAssertTrue(legacyDecoded.attachmentThumbnails.isEmpty)
+    }
 }

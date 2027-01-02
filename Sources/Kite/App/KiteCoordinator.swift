@@ -1336,14 +1336,64 @@ public final class KiteCoordinator: ObservableObject {
         startNewChat()
     }
 
-    private func beginUserTurnInChat(_ text: String, attachmentNames: [String] = []) {
+    private func beginUserTurnInChat(
+        _ text: String,
+        attachmentNames: [String] = [],
+        attachmentThumbnails: [Data] = []
+    ) {
         activeAssistantMessageID = nil
         isChatExpanded = true
-        chatMessages.append(KiteChatMessage(role: .user, text: text, attachmentNames: attachmentNames))
+        chatMessages.append(
+            KiteChatMessage(
+                role: .user,
+                text: text,
+                attachmentNames: attachmentNames,
+                attachmentThumbnails: attachmentThumbnails
+            )
+        )
         if chatMessages.count > 40 {
             chatMessages.removeFirst(chatMessages.count - 40)
         }
         persistActiveThread()
+    }
+
+    private static func makeAttachmentThumbnails(from attachments: [NotchAttachment]) -> [Data] {
+        var thumbs: [Data] = []
+        for attachment in attachments where attachment.kind == .image {
+            guard let data = attachment.inlineData,
+                  let image = NSImage(data: data) else { continue }
+            var proposed = CGRect(origin: .zero, size: image.size)
+            guard let cgImage = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil) else { continue }
+            let w = CGFloat(cgImage.width)
+            let h = CGFloat(cgImage.height)
+            guard w > 0, h > 0 else { continue }
+            let maxDim: CGFloat = 240
+            let scale = min(1.0, maxDim / max(w, h))
+            let targetW = max(1, Int((w * scale).rounded()))
+            let targetH = max(1, Int((h * scale).rounded()))
+            let rep: NSBitmapImageRep
+            if let ctx = CGContext(
+                data: nil,
+                width: targetW,
+                height: targetH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                ctx.interpolationQuality = .high
+                ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+                rep = ctx.makeImage().map { NSBitmapImageRep(cgImage: $0) } ?? NSBitmapImageRep(cgImage: cgImage)
+            } else {
+                rep = NSBitmapImageRep(cgImage: cgImage)
+            }
+            if let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.65]),
+               jpeg.count <= 48_000 {
+                thumbs.append(jpeg)
+            }
+            if thumbs.count >= 3 { break }
+        }
+        return thumbs
     }
 
     private func upsertAssistantChatMessage(
@@ -1730,7 +1780,12 @@ public final class KiteCoordinator: ObservableObject {
         promptText = ""
         pendingAttachments = []
         cursorBubbleText = ""
-        beginUserTurnInChat(trimmed, attachmentNames: attachmentsToSend.map(\.name))
+        let thumbnails = Self.makeAttachmentThumbnails(from: attachmentsToSend)
+        beginUserTurnInChat(
+            trimmed,
+            attachmentNames: attachmentsToSend.map(\.name),
+            attachmentThumbnails: thumbnails
+        )
 
         // Check custom saved workflows first (exact trigger, /trigger, or "trigger: extra")
         if let match = MemoryAndWorkflowStore.matchWorkflow(for: trimmed, in: memoryStore.workflows) {

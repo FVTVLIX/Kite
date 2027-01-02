@@ -6,6 +6,10 @@ import Combine
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     public let coordinator = KiteCoordinator()
     private var statusItem: NSStatusItem?
+    private var summonMenuItem: NSMenuItem?
+    private var dictateMenuItem: NSMenuItem?
+    private var regionMenuItem: NSMenuItem?
+    private var abortMenuItem: NSMenuItem?
     private var workflowsSubmenu: NSMenu?
     private var overlayController: OverlayWindowController?
     private var settingsWindow: NSWindow?
@@ -94,14 +98,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if let button = item.button {
             button.image = Self.makeMenuBarSparkleIcon()
             button.image?.isTemplate = true
-            button.toolTip = "Kite (⌥Space)"
+            button.toolTip = "Kite (\(coordinator.settings.hotkeys.summon.displayString))"
         }
 
         let menu = NSMenu()
-        menu.addItem(withTitle: "Show / Hide Notch Prompt (⌥Space)", action: #selector(toggleSummon), keyEquivalent: "")
+        let summonItem = NSMenuItem(title: "", action: #selector(toggleSummon), keyEquivalent: "")
+        let dictateItem = NSMenuItem(title: "", action: #selector(toggleDictation), keyEquivalent: "")
+        let regionItem = NSMenuItem(title: "", action: #selector(selectRegion), keyEquivalent: "")
+        let abortItem = NSMenuItem(title: "", action: #selector(emergencyStop), keyEquivalent: "")
+        self.summonMenuItem = summonItem
+        self.dictateMenuItem = dictateItem
+        self.regionMenuItem = regionItem
+        self.abortMenuItem = abortItem
+
+        menu.addItem(summonItem)
         menu.addItem(withTitle: "Show / Hide Cursor Star", action: #selector(toggleStarVisibility), keyEquivalent: "")
-        menu.addItem(withTitle: "Dictate Question (⌥D)", action: #selector(toggleDictation), keyEquivalent: "")
-        menu.addItem(withTitle: "Select Screen Region to Ask (⌥S)", action: #selector(selectRegion), keyEquivalent: "")
+        menu.addItem(dictateItem)
+        menu.addItem(regionItem)
         menu.addItem(withTitle: "Toggle Gemini Live Voice", action: #selector(toggleLiveVoice), keyEquivalent: "")
 
         let workflowsItem = NSMenuItem(title: "Run Workflow", action: nil, keyEquivalent: "")
@@ -114,7 +127,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Demo Kite Glide Animation", action: #selector(demoAnimation), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Clear On-Screen Annotations", action: #selector(clearAnnotations), keyEquivalent: "")
-        menu.addItem(withTitle: "Emergency Stop (⌥Esc)", action: #selector(emergencyStop), keyEquivalent: "")
+        menu.addItem(abortItem)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Settings & Permissions…", action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(withTitle: "Welcome Guide…", action: #selector(openOnboarding), keyEquivalent: "")
@@ -127,6 +140,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         item.menu = menu
         self.statusItem = item
+        updateMenuBarHotkeyLabels(coordinator.settings.hotkeys)
+    }
+
+    private func updateMenuBarHotkeyLabels(_ hotkeys: AppHotkeySettings) {
+        statusItem?.button?.toolTip = "Kite (\(hotkeys.summon.displayString))"
+        summonMenuItem?.title = "Show / Hide Notch Prompt (\(hotkeys.summon.displayString))"
+        dictateMenuItem?.title = "Dictate Question (\(hotkeys.dictate.displayString))"
+        regionMenuItem?.title = "Select Screen Region to Ask (\(hotkeys.regionSelect.displayString))"
+        abortMenuItem?.title = "Emergency Stop (\(hotkeys.emergencyAbort.displayString))"
     }
 
     private func setupOverlay() {
@@ -208,6 +230,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self] bindings in
                 self?.hotkeyManager.updateBindings(bindings)
+                self?.updateMenuBarHotkeyLabels(bindings)
             }
             .store(in: &cancellables)
 

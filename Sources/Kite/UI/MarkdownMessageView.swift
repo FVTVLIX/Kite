@@ -10,6 +10,7 @@ public enum MarkdownBlock: Equatable, Identifiable, Sendable {
     case numberedItem(id: Int, number: String, text: String)
     case blockquote(id: Int, text: String)
     case codeBlock(id: Int, language: String?, code: String)
+    case table(id: Int, headers: [String], rows: [[String]])
 
     public var id: Int {
         switch self {
@@ -18,7 +19,8 @@ public enum MarkdownBlock: Equatable, Identifiable, Sendable {
              .bulletItem(let id, _),
              .numberedItem(let id, _, _),
              .blockquote(let id, _),
-             .codeBlock(let id, _, _):
+             .codeBlock(let id, _, _),
+             .table(let id, _, _):
             return id
         }
     }
@@ -58,7 +60,9 @@ public enum MarkdownMessageParser {
             paragraphLines.removeAll(keepingCapacity: true)
         }
 
-        for line in lines {
+        var idx = 0
+        while idx < lines.count {
+            let line = lines[idx]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
             if inCodeFence {
@@ -76,6 +80,7 @@ public enum MarkdownMessageParser {
                 } else {
                     codeLines.append(line)
                 }
+                idx += 1
                 continue
             }
 
@@ -85,17 +90,39 @@ public enum MarkdownMessageParser {
                 codeLanguage = lang.isEmpty ? nil : lang
                 codeLines.removeAll(keepingCapacity: true)
                 inCodeFence = true
+                idx += 1
                 continue
             }
 
             if trimmed.isEmpty {
                 flushParagraph()
+                idx += 1
                 continue
+            }
+
+            // Markdown pipe table detection: header | col followed by separator | --- | --- |
+            if trimmed.contains("|"), idx + 1 < lines.count {
+                let sepTrimmed = lines[idx + 1].trimmingCharacters(in: .whitespaces)
+                if isTableSeparator(sepTrimmed) {
+                    flushParagraph()
+                    let headers = splitTableRow(trimmed)
+                    var rows: [[String]] = []
+                    idx += 2
+                    while idx < lines.count {
+                        let rowTrimmed = lines[idx].trimmingCharacters(in: .whitespaces)
+                        guard !rowTrimmed.isEmpty && rowTrimmed.contains("|") else { break }
+                        rows.append(splitTableRow(rowTrimmed))
+                        idx += 1
+                    }
+                    blocks.append(.table(id: blocks.count, headers: headers, rows: rows))
+                    continue
+                }
             }
 
             if let (level, headingText) = parseHeading(trimmed) {
                 flushParagraph()
                 blocks.append(.heading(id: blocks.count, level: level, text: headingText))
+                idx += 1
                 continue
             }
 
@@ -106,6 +133,7 @@ public enum MarkdownMessageParser {
                     remainder.removeFirst()
                 }
                 blocks.append(.blockquote(id: blocks.count, text: remainder))
+                idx += 1
                 continue
             }
 
@@ -113,16 +141,19 @@ public enum MarkdownMessageParser {
                 flushParagraph()
                 let itemText = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
                 blocks.append(.bulletItem(id: blocks.count, text: itemText))
+                idx += 1
                 continue
             }
 
             if let (number, itemText) = parseNumberedItem(trimmed) {
                 flushParagraph()
                 blocks.append(.numberedItem(id: blocks.count, number: number, text: itemText))
+                idx += 1
                 continue
             }
 
             paragraphLines.append(line)
+            idx += 1
         }
 
         if inCodeFence {
@@ -138,6 +169,20 @@ public enum MarkdownMessageParser {
         }
 
         return blocks
+    }
+
+    private static func isTableSeparator(_ line: String) -> Bool {
+        guard line.contains("|") && line.contains("-") else { return false }
+        let allowed = CharacterSet(charactersIn: "|:- ")
+        return line.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    private static func splitTableRow(_ line: String) -> [String] {
+        var s = line.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("|") { s.removeFirst() }
+        if s.hasSuffix("|") { s.removeLast() }
+        return s.split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
     private static func parseHeading(_ trimmed: String) -> (Int, String)? {
@@ -171,6 +216,72 @@ public enum MarkdownMessageParser {
         let remainder = trimmed[trimmed.index(after: afterDot)...].trimmingCharacters(in: .whitespaces)
         guard !remainder.isEmpty else { return nil }
         return (digits, remainder)
+    }
+}
+
+// MARK: - Lightweight Zero-Dependency Syntax Highlighter
+
+public enum MarkdownSyntaxHighlighter {
+    private static let commonKeywords: Set<String> = [
+        "func", "let", "var", "struct", "class", "enum", "protocol", "extension",
+        "import", "return", "if", "else", "switch", "case", "default", "for", "while",
+        "guard", "in", "try", "catch", "throw", "throws", "async", "await", "public",
+        "private", "internal", "static", "final", "true", "false", "nil", "self", "init",
+        "def", "from", "as", "with", "yield", "lambda", "pass", "None", "True", "False",
+        "const", "function", "export", "typeof", "new", "null", "undefined", "match",
+        "fn", "pub", "impl", "use", "mod", "SELECT", "FROM", "WHERE", "INSERT", "UPDATE",
+        "DELETE", "JOIN", "echo", "fi", "done", "then", "elif", "do"
+    ]
+
+    private static let keywordColor = Color(red: 0.78, green: 0.56, blue: 1.0)
+    private static let stringColor = Color(red: 0.56, green: 0.90, blue: 0.64)
+    private static let commentColor = Color.white.opacity(0.45)
+    private static let numberColor = Color(red: 0.99, green: 0.78, blue: 0.42)
+    private static let typeColor = Color(red: 0.48, green: 0.84, blue: 0.98)
+
+    public static func highlight(code: String, language: String?) -> AttributedString {
+        var result = AttributedString(code.isEmpty ? " " : code)
+        result.font = .system(size: 11.5, weight: .regular, design: .monospaced)
+        result.foregroundColor = Color.white.opacity(0.92)
+        guard !code.isEmpty else { return result }
+
+        let nsCode = code as NSString
+        let fullRange = NSRange(location: 0, length: nsCode.length)
+        let lang = (language ?? "").lowercased()
+        let usesHashComments = ["py", "python", "sh", "bash", "zsh", "yaml", "yml", "toml", "rb", "ruby"].contains(lang)
+
+        func applyColor(_ color: Color, pattern: String, options: NSRegularExpression.Options = []) {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return }
+            for match in regex.matches(in: code, options: [], range: fullRange) {
+                guard let swiftRange = Range(match.range, in: code),
+                      let attrRange = Range(swiftRange, in: result) else { continue }
+                result[attrRange].foregroundColor = color
+            }
+        }
+
+        // Order matters: keywords/numbers/types first, then strings, then comments on top.
+        if let wordRegex = try? NSRegularExpression(pattern: #"\b[A-Za-z_][A-Za-z0-9_]*\b"#) {
+            for match in wordRegex.matches(in: code, options: [], range: fullRange) {
+                let word = nsCode.substring(with: match.range)
+                guard let swiftRange = Range(match.range, in: code),
+                      let attrRange = Range(swiftRange, in: result) else { continue }
+                if commonKeywords.contains(word) {
+                    result[attrRange].foregroundColor = keywordColor
+                } else if let first = word.first, first.isUppercase, word.count > 1 {
+                    result[attrRange].foregroundColor = typeColor
+                }
+            }
+        }
+
+        applyColor(numberColor, pattern: #"\b\d+(?:\.\d+)?\b"#)
+        applyColor(stringColor, pattern: #""(?:\\.|[^"\\])*""#)
+        applyColor(stringColor, pattern: #"'(?:\\.|[^'\\])*'"#)
+        applyColor(commentColor, pattern: #"//[^\n]*"#)
+        if usesHashComments {
+            applyColor(commentColor, pattern: #"#[^\n]*"#)
+        }
+
+        return result
     }
 }
 
@@ -238,6 +349,9 @@ public struct MarkdownMessageView: View {
 
                 case .codeBlock(_, let language, let code):
                     MarkdownCodeBlockView(language: language, code: code)
+
+                case .table(_, let headers, let rows):
+                    MarkdownTableView(headers: headers, rows: rows)
                 }
             }
         }
@@ -276,7 +390,59 @@ public struct MarkdownMessageView: View {
     }
 }
 
-// MARK: - Code Block Card with 1-Click Copy
+// MARK: - Compact Native Markdown Table Card
+
+private struct MarkdownTableView: View {
+    let headers: [String]
+    let rows: [[String]]
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        ScrollView(.horizontal, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 0) {
+                    ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
+                        Text(header)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .frame(minWidth: 72, alignment: .leading)
+                    }
+                }
+                .background(Color.white.opacity(0.06))
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.10))
+                    .frame(height: 0.5)
+
+                ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
+                    HStack(spacing: 0) {
+                        ForEach(0..<max(headers.count, row.count), id: \.self) { colIdx in
+                            let value = colIdx < row.count ? row[colIdx] : ""
+                            Text(value)
+                                .font(.system(size: 11.5, weight: .regular))
+                                .foregroundStyle(.white.opacity(0.86))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5.5)
+                                .frame(minWidth: 72, alignment: .leading)
+                        }
+                    }
+                    if rowIdx < rows.count - 1 {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.06))
+                            .frame(height: 0.5)
+                    }
+                }
+            }
+        }
+        .background(shape.fill(Color.black.opacity(0.28)))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
+    }
+}
+
+// MARK: - Syntax-Highlighted Code Block Card with 1-Click Copy
 
 private struct MarkdownCodeBlockView: View {
     let language: String?
@@ -287,6 +453,7 @@ private struct MarkdownCodeBlockView: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let highlighted = MarkdownSyntaxHighlighter.highlight(code: code, language: language)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text((language ?? "code").lowercased())
@@ -308,6 +475,7 @@ private struct MarkdownCodeBlockView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Copy code")
+                .accessibilityLabel("Copy code block")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
@@ -318,9 +486,7 @@ private struct MarkdownCodeBlockView: View {
                 .frame(height: 0.5)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(code.isEmpty ? " " : code)
-                    .font(.system(size: 11.5, weight: .regular, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.92))
+                Text(highlighted)
                     .lineSpacing(2.5)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)

@@ -3,8 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="Kite"
-APP_VERSION="${APP_VERSION:-0.7.0}"
-RELEASE_TAG="${RELEASE_TAG:-v${APP_VERSION}-alpha}"
+APP_VERSION="${APP_VERSION:-0.8.0}"
+RELEASE_TAG="${RELEASE_TAG:-v${APP_VERSION}-beta}"
 DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist}"
 STAGE_DIR="$DIST_DIR/stage"
 DMG_STAGING="$DIST_DIR/dmg-root"

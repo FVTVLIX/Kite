@@ -248,7 +248,7 @@ public struct OnboardingView: View {
 
                 permCard(
                     title: "Microphone",
-                    detail: "Optional — enables Voice Dictation (⌥D) and Live Voice.",
+                    detail: "Optional — enables Voice Dictation (\(coordinator.settings.hotkeys.dictate.displayString)) and Live Voice.",
                     granted: coordinator.hasMicrophonePermission,
                     actionTitle: "Grant"
                 ) {
@@ -272,6 +272,24 @@ public struct OnboardingView: View {
                     }
                 }
             }
+
+            Button {
+                coordinator.performNotchHaptic(.alignment)
+                if !coordinator.isSummoned {
+                    coordinator.summon()
+                }
+                Task { @MainActor in
+                    await coordinator.glideCompanion(to: NormalizedPoint(x: 500, y: 260), duration: 0.42)
+                    coordinator.cursorBubbleText = "Hi! Hover the top notch or press \(coordinator.settings.hotkeys.summon.displayString) anytime."
+                    coordinator.scheduleBubbleAutoHide(for: coordinator.cursorBubbleText, isQuickActionCompletion: true)
+                }
+            } label: {
+                Label("Preview Kite Demo", systemImage: "play.circle")
+                    .font(.system(size: 12.5, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .padding(.top, 4)
 
             Spacer()
         }

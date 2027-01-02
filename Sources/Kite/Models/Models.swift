@@ -886,6 +886,7 @@ public struct KiteChatMessage: Codable, Identifiable, Equatable, Sendable {
     public var highlightRect: NormalizedRect?
     public var highlightLabel: String?
     public var attachmentNames: [String]
+    public var attachmentThumbnails: [Data]
     public var timestamp: Date
 
     public init(
@@ -897,6 +898,7 @@ public struct KiteChatMessage: Codable, Identifiable, Equatable, Sendable {
         highlightRect: NormalizedRect? = nil,
         highlightLabel: String? = nil,
         attachmentNames: [String] = [],
+        attachmentThumbnails: [Data] = [],
         timestamp: Date = Date()
     ) {
         self.id = id
@@ -907,6 +909,7 @@ public struct KiteChatMessage: Codable, Identifiable, Equatable, Sendable {
         self.highlightRect = highlightRect
         self.highlightLabel = highlightLabel
         self.attachmentNames = attachmentNames
+        self.attachmentThumbnails = attachmentThumbnails
         self.timestamp = timestamp
     }
 
@@ -920,6 +923,7 @@ public struct KiteChatMessage: Codable, Identifiable, Equatable, Sendable {
         highlightRect = try c.decodeIfPresent(NormalizedRect.self, forKey: .highlightRect)
         highlightLabel = try c.decodeIfPresent(String.self, forKey: .highlightLabel)
         attachmentNames = try c.decodeIfPresent([String].self, forKey: .attachmentNames) ?? []
+        attachmentThumbnails = try c.decodeIfPresent([Data].self, forKey: .attachmentThumbnails) ?? []
         timestamp = try c.decodeIfPresent(Date.self, forKey: .timestamp) ?? Date()
     }
 }

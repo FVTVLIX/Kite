@@ -95,9 +95,18 @@ public struct NotchLiveActivityView: View {
     private func leftIndicator(for activity: NotchLiveActivity) -> some View {
         switch activity {
         case .playing:
-            Image(systemName: "music.note")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.86))
+            if let data = coordinator.mediaService.snapshot?.artworkData,
+               let img = NSImage(data: data) {
+                Image(nsImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 18, height: 18)
+                    .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+            } else {
+                Image(systemName: "music.note")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.86))
+            }
         case .timer:
             Image(systemName: "timer")
                 .font(.system(size: 11.5, weight: .medium))

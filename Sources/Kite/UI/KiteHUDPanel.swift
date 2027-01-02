@@ -16,9 +16,12 @@ public struct KiteHUDView: View {
     @State private var showActivityDrawer = false
     @State private var showThreadsDrawer = false
     @State private var threadSearchQuery = ""
+    @State private var slashSelectionIndex = 0
     @State private var isDropTargeted = false
     @FocusState private var isPromptFocused: Bool
     @Namespace private var tabSelectionNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     public init(
         coordinator: KiteCoordinator,
@@ -99,6 +102,9 @@ public struct KiteHUDView: View {
     }
 
     private var islandAnimation: Animation {
+        if reduceMotion {
+            return .easeOut(duration: 0.14)
+        }
         if !isShown {
             return .spring(response: 0.24, dampingFraction: 0.88, blendDuration: 0.04)
         }
@@ -110,6 +116,16 @@ public struct KiteHUDView: View {
         case .snappy:
             return .spring(response: 0.24, dampingFraction: 0.82, blendDuration: 0.04)
         }
+    }
+
+    private var activeSlashSuggestions: [SlashCommandSuggestion] {
+        guard InstantCommandEngine.evaluate(coordinator.promptText) == nil else { return [] }
+        return Array(
+            InstantCommandEngine.slashSuggestions(
+                for: coordinator.promptText,
+                workflows: coordinator.memoryStore.workflows
+            ).prefix(5)
+        )
     }
 
     private static var usesNativeMacOS26Glass: Bool {
@@ -202,6 +218,32 @@ public struct KiteHUDView: View {
                 isPromptFocused = true
             }
         }
+        .background {
+            // Keyboard-first native macOS shortcuts while the notch window is key
+            Group {
+                Button("") { coordinator.selectNotchTab(.chat) }.keyboardShortcut("1", modifiers: .command)
+                Button("") { coordinator.selectNotchTab(.tray) }.keyboardShortcut("2", modifiers: .command)
+                Button("") { coordinator.selectNotchTab(.media) }.keyboardShortcut("3", modifiers: .command)
+                Button("") { coordinator.selectNotchTab(.studio) }.keyboardShortcut("4", modifiers: .command)
+                Button("") {
+                    showThreadsDrawer = false
+                    coordinator.selectNotchTab(.chat)
+                    coordinator.startNewChat()
+                    isPromptFocused = true
+                }.keyboardShortcut("n", modifiers: .command)
+                Button("") {
+                    coordinator.selectNotchTab(.chat)
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        showThreadsDrawer.toggle()
+                    }
+                }.keyboardShortcut("k", modifiers: .command)
+                Button("") { onOpenSettings() }.keyboardShortcut(",", modifiers: .command)
+            }
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 
     // MARK: - Hardware-Merged Liquid Glass Notch Island
@@ -216,12 +258,12 @@ public struct KiteHUDView: View {
             notchCutoutWidth: notchMetrics.notchCutoutWidth,
             notchHeight: topNotchInset
         )
-        let currentWidth = isShown ? openWidth : closedSize.width
-        let currentHeight = isShown ? openHeight : closedSize.height
+        let currentWidth = (isShown || reduceMotion) ? openWidth : closedSize.width
+        let currentHeight = (isShown || reduceMotion) ? openHeight : closedSize.height
         let islandShape = NotchIslandShape(
-            topEarRadius: isMergedNotch ? (isShown ? earRadius : 8) : 0,
-            topCornerRadius: isMergedNotch ? 0 : (isShown ? 24 : 14),
-            bottomCornerRadius: isShown ? 26 : (isMergedNotch ? 11 : 14)
+            topEarRadius: isMergedNotch ? ((isShown || reduceMotion) ? earRadius : 8) : 0,
+            topCornerRadius: isMergedNotch ? 0 : ((isShown || reduceMotion) ? 24 : 14),
+            bottomCornerRadius: (isShown || reduceMotion) ? 26 : (isMergedNotch ? 11 : 14)
         )
 
         return VStack(spacing: 0) {
@@ -261,13 +303,18 @@ public struct KiteHUDView: View {
         .frame(width: currentWidth, height: currentHeight, alignment: .top)
         .background(
             ZStack {
-                LiquidGlassBackdropView(
-                    style: coordinator.settings.notchGlassStyle,
-                    tint: glassTintColor,
-                    shape: islandShape
-                )
-                liquidOpticalUnderlay(shape: islandShape, isMergedNotch: isMergedNotch, wingHeight: wingBandHeight)
-                Color.black.opacity(isShown ? 0.0 : (isMergedNotch ? 0.98 : 0.88))
+                if reduceTransparency {
+                    Color(red: 0.09, green: 0.09, blue: 0.11)
+                        .clipShape(islandShape)
+                } else {
+                    LiquidGlassBackdropView(
+                        style: coordinator.settings.notchGlassStyle,
+                        tint: glassTintColor,
+                        shape: islandShape
+                    )
+                    liquidOpticalUnderlay(shape: islandShape, isMergedNotch: isMergedNotch, wingHeight: wingBandHeight)
+                    Color.black.opacity(isShown ? 0.0 : (isMergedNotch ? 0.98 : 0.88))
+                }
             }
         )
         .overlay(
@@ -431,6 +478,7 @@ public struct KiteHUDView: View {
                     activeTint: accentColor
                 ))
                 .help("Select Screen Area (\(coordinator.settings.hotkeys.regionSelect.displayString))")
+                .accessibilityLabel("Select Screen Area")
 
                 Button {
                     coordinator.toggleNotchPinned()
@@ -445,6 +493,7 @@ public struct KiteHUDView: View {
                     activeTint: accentColor
                 ))
                 .help(coordinator.isNotchPinned ? "Unpin Notch" : "Pin Notch Open")
+                .accessibilityLabel(coordinator.isNotchPinned ? "Unpin Notch" : "Pin Notch Open")
 
                 Button {
                     coordinator.performNotchHaptic(.alignment)
@@ -457,6 +506,7 @@ public struct KiteHUDView: View {
                 }
                 .buttonStyle(NativeToolbarIconButtonStyle())
                 .help("Hide Notch (Esc / \(coordinator.settings.hotkeys.summon.displayString))")
+                .accessibilityLabel("Hide Notch")
             }
             .padding(.trailing, 12)
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -929,13 +979,12 @@ public struct KiteHUDView: View {
                 EmptyView()
             }
         } else {
-            let suggestions = InstantCommandEngine.slashSuggestions(
-                for: coordinator.promptText,
-                workflows: coordinator.memoryStore.workflows
-            )
+            let suggestions = activeSlashSuggestions
             if !suggestions.isEmpty {
+                let safeIndex = min(max(slashSelectionIndex, 0), suggestions.count - 1)
                 VStack(spacing: 0) {
-                    ForEach(Array(suggestions.prefix(5).enumerated()), id: \.element.id) { idx, item in
+                    ForEach(Array(suggestions.enumerated()), id: \.element.id) { idx, item in
+                        let isHighlighted = idx == safeIndex
                         Button {
                             coordinator.performNotchHaptic(.alignment)
                             coordinator.promptText = item.insertionText
@@ -958,14 +1007,20 @@ public struct KiteHUDView: View {
                                     .foregroundStyle(.white.opacity(0.62))
                                     .lineLimit(1)
                                 Spacer(minLength: 4)
+                                if isHighlighted {
+                                    Text("↩")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.45))
+                                }
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
+                            .background(isHighlighted ? Color.white.opacity(0.11) : Color.clear)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
 
-                        if idx < min(5, suggestions.count) - 1 {
+                        if idx < suggestions.count - 1 {
                             Rectangle()
                                 .fill(Color.white.opacity(0.07))
                                 .frame(height: 0.5)
@@ -999,12 +1054,51 @@ public struct KiteHUDView: View {
                 .font(.system(size: 13.5, weight: .regular))
                 .foregroundStyle(.white)
                 .focused($isPromptFocused)
+                .onKeyPress(.downArrow) {
+                    let list = activeSlashSuggestions
+                    guard !list.isEmpty else { return .ignored }
+                    slashSelectionIndex = (slashSelectionIndex + 1) % list.count
+                    return .handled
+                }
+                .onKeyPress(.upArrow) {
+                    let list = activeSlashSuggestions
+                    guard !list.isEmpty else { return .ignored }
+                    slashSelectionIndex = (slashSelectionIndex - 1 + list.count) % list.count
+                    return .handled
+                }
+                .onKeyPress(.tab) {
+                    let list = activeSlashSuggestions
+                    guard !list.isEmpty else { return .ignored }
+                    let safeIdx = min(max(slashSelectionIndex, 0), list.count - 1)
+                    coordinator.promptText = list[safeIdx].insertionText
+                    return .handled
+                }
+                .onKeyPress(.escape) {
+                    let list = activeSlashSuggestions
+                    guard !list.isEmpty else { return .ignored }
+                    coordinator.promptText = ""
+                    slashSelectionIndex = 0
+                    return .handled
+                }
                 .onSubmit {
+                    let list = activeSlashSuggestions
+                    if !list.isEmpty {
+                        let safeIdx = min(max(slashSelectionIndex, 0), list.count - 1)
+                        let chosen = list[safeIdx]
+                        coordinator.performNotchHaptic(.alignment)
+                        coordinator.promptText = chosen.insertionText
+                        slashSelectionIndex = 0
+                        if chosen.isImmediateAction {
+                            coordinator.submitPrompt()
+                        }
+                        return
+                    }
                     showThreadsDrawer = false
                     coordinator.performNotchHaptic(.alignment)
                     coordinator.submitPrompt()
                 }
                 .onChange(of: coordinator.promptText) { _, _ in
+                    slashSelectionIndex = 0
                     coordinator.noteHUDInteraction()
                 }
 
@@ -1466,13 +1560,21 @@ public struct KiteHUDView: View {
     @ViewBuilder
     private func iOSChatBubbleRow(_ msg: KiteChatMessage, isLatestAssistant: Bool) -> some View {
         if msg.role == .user {
-            userChatBubble(msg.text, attachmentNames: msg.attachmentNames)
+            userChatBubble(
+                msg.text,
+                attachmentNames: msg.attachmentNames,
+                attachmentThumbnails: msg.attachmentThumbnails
+            )
         } else {
             assistantChatBubble(msg, isLatestAssistant: isLatestAssistant)
         }
     }
 
-    private func userChatBubble(_ text: String, attachmentNames: [String] = []) -> some View {
+    private func userChatBubble(
+        _ text: String,
+        attachmentNames: [String] = [],
+        attachmentThumbnails: [Data] = []
+    ) -> some View {
         let shape = UnevenRoundedRectangle(
             cornerRadii: .init(topLeading: 17, bottomLeading: 17, bottomTrailing: 5, topTrailing: 17),
             style: .continuous
@@ -1480,7 +1582,24 @@ public struct KiteHUDView: View {
         return HStack {
             Spacer(minLength: 68)
             VStack(alignment: .trailing, spacing: 4) {
-                if !attachmentNames.isEmpty {
+                if !attachmentThumbnails.isEmpty {
+                    HStack(spacing: 5) {
+                        ForEach(Array(attachmentThumbnails.enumerated()), id: \.offset) { _, data in
+                            if let img = NSImage(data: data) {
+                                Image(nsImage: img)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                                    .frame(width: 68, height: 50)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
+                                    )
+                            }
+                        }
+                    }
+                }
+                if !attachmentNames.isEmpty && attachmentThumbnails.count < attachmentNames.count {
                     HStack(spacing: 4) {
                         ForEach(attachmentNames, id: \.self) { name in
                             HStack(spacing: 3) {
@@ -2475,20 +2594,44 @@ private struct NotchMediaTabView: View {
 
     private var nowPlayingRow: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.white.opacity(0.10))
-                    .frame(width: 48, height: 48)
-                if mediaService.snapshot?.isPlaying == true {
-                    AnimatedNotchSpectrumBars()
+            ZStack(alignment: .bottomTrailing) {
+                if let artData = mediaService.snapshot?.artworkData,
+                   let img = NSImage(data: artData) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 48, height: 48)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
+                        )
+                    if mediaService.snapshot?.isPlaying == true {
+                        Circle()
+                            .fill(Color.black.opacity(0.65))
+                            .frame(width: 18, height: 18)
+                            .overlay(
+                                Image(systemName: "waveform")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(GoogleGeminiPalette.green)
+                            )
+                            .offset(x: 3, y: 3)
+                    }
                 } else {
-                    Image(systemName: "music.note")
-                        .font(.system(size: 18, weight: .regular))
-                        .foregroundStyle(.white.opacity(0.76))
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.white.opacity(0.10))
+                        .frame(width: 48, height: 48)
+                    if mediaService.snapshot?.isPlaying == true {
+                        AnimatedNotchSpectrumBars()
+                    } else {
+                        Image(systemName: "music.note")
+                            .font(.system(size: 18, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.76))
+                    }
                 }
             }
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 2.5) {
                 if let track = mediaService.snapshot {
                     Text(track.title)
                         .font(.system(size: 13.5, weight: .medium))
@@ -2498,6 +2641,24 @@ private struct NotchMediaTabView: View {
                         .font(.system(size: 11.5, weight: .regular))
                         .foregroundStyle(.white.opacity(0.56))
                         .lineLimit(1)
+                    if track.durationSeconds > 0 {
+                        HStack(spacing: 6) {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule(style: .continuous)
+                                        .fill(Color.white.opacity(0.16))
+                                    Capsule(style: .continuous)
+                                        .fill(Color.white.opacity(0.86))
+                                        .frame(width: max(2, geo.size.width * CGFloat(track.progress)))
+                                }
+                            }
+                            .frame(height: 2.5)
+                            Text("\(track.formattedPosition) / \(track.formattedDuration)")
+                                .font(.system(size: 9.5, weight: .regular).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.46))
+                        }
+                        .padding(.top, 2)
+                    }
                 } else {
                     Text("Not Playing")
                         .font(.system(size: 13.5, weight: .medium))
@@ -2522,6 +2683,7 @@ private struct NotchMediaTabView: View {
                         .foregroundStyle(.white.opacity(0.82))
                 }
                 .buttonStyle(NativeToolbarIconButtonStyle(size: 28))
+                .accessibilityLabel("Previous Track")
 
                 Button {
                     coordinator.performNotchHaptic(.generic)
@@ -2532,6 +2694,7 @@ private struct NotchMediaTabView: View {
                         .foregroundStyle(.white)
                 }
                 .buttonStyle(NativeToolbarIconButtonStyle(size: 32))
+                .accessibilityLabel(mediaService.snapshot?.isPlaying == true ? "Pause" : "Play")
 
                 Button {
                     coordinator.performNotchHaptic(.alignment)
@@ -2542,6 +2705,7 @@ private struct NotchMediaTabView: View {
                         .foregroundStyle(.white.opacity(0.82))
                 }
                 .buttonStyle(NativeToolbarIconButtonStyle(size: 28))
+                .accessibilityLabel("Next Track")
             }
         }
         .padding(.horizontal, 12)
