@@ -1056,6 +1056,23 @@ final class KiteTests: XCTestCase {
         XCTAssertFalse(path.isEmpty)
         XCTAssertEqual(path.boundingRect.width, 552, accuracy: 1.0)
         XCTAssertEqual(path.boundingRect.height, 320, accuracy: 1.0)
+
+        var animShape = shape
+        XCTAssertEqual(animShape.animatableData.first, 16)
+        XCTAssertEqual(animShape.animatableData.second, 30)
+        animShape.animatableData.first = 8
+        animShape.animatableData.second = 11
+        XCTAssertEqual(animShape.topEarRadius, 8)
+        XCTAssertEqual(animShape.bottomCornerRadius, 11)
+
+        XCTAssertEqual(
+            KiteHUDView.closedShellSize(hasPhysicalNotch: true, notchCutoutWidth: 220, notchHeight: 39),
+            CGSize(width: 236, height: 39)
+        )
+        XCTAssertEqual(
+            KiteHUDView.closedShellSize(hasPhysicalNotch: false, notchCutoutWidth: 220, notchHeight: 0),
+            CGSize(width: 176, height: 28)
+        )
     }
 
     func testNotchAttachmentLoadingAndMultimodalRequestParts() throws {

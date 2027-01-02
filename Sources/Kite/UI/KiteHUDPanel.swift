@@ -86,17 +86,29 @@ public struct KiteHUDView: View {
         notchMetrics.isPresented
     }
 
+    public static func closedShellSize(
+        hasPhysicalNotch: Bool,
+        notchCutoutWidth: CGFloat,
+        notchHeight: CGFloat
+    ) -> CGSize {
+        if hasPhysicalNotch {
+            return CGSize(width: notchCutoutWidth + 16, height: max(32, notchHeight))
+        } else {
+            return CGSize(width: 176, height: 28)
+        }
+    }
+
     private var islandAnimation: Animation {
         if !isShown {
             return .spring(response: 0.24, dampingFraction: 0.88, blendDuration: 0.04)
         }
         switch coordinator.settings.notchAnimationStyle {
         case .bouncy:
-            return .spring(response: 0.38, dampingFraction: 0.74, blendDuration: 0.06)
+            return .spring(response: 0.36, dampingFraction: 0.72, blendDuration: 0.05)
         case .smooth:
-            return .spring(response: 0.34, dampingFraction: 0.88, blendDuration: 0.06)
+            return .spring(response: 0.34, dampingFraction: 0.88, blendDuration: 0.05)
         case .snappy:
-            return .spring(response: 0.25, dampingFraction: 0.80, blendDuration: 0.04)
+            return .spring(response: 0.24, dampingFraction: 0.82, blendDuration: 0.04)
         }
     }
 
@@ -139,16 +151,9 @@ public struct KiteHUDView: View {
 
     public var body: some View {
         let topInset = notchMetrics.hasPhysicalNotch ? notchMetrics.notchHeight : 0
-        let wingBandHeight: CGFloat = topInset > 0 ? max(36, topInset) : 38
-        let tuckedOffsetY: CGFloat = -(adaptiveBodyHeight + wingBandHeight + 18)
 
         VStack(spacing: 0) {
-            // Pure unified 1:1 vertical emergence from behind the top bezel
-            // (eliminates non-uniform scale squash ghosting and macOS 26 glass layer desync!)
             hardwareNotchIsland(topNotchInset: topInset)
-                .offset(y: isShown ? 0 : tuckedOffsetY)
-                .opacity(isShown ? 1.0 : 0.0)
-                .animation(islandAnimation, value: isShown)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -203,12 +208,21 @@ public struct KiteHUDView: View {
 
     private func hardwareNotchIsland(topNotchInset: CGFloat) -> some View {
         let isMergedNotch = topNotchInset > 0
-        let islandShape = NotchIslandShape(
-            topEarRadius: isMergedNotch ? earRadius : 0,
-            topCornerRadius: isMergedNotch ? 0 : 24,
-            bottomCornerRadius: 26
-        )
         let wingBandHeight: CGFloat = isMergedNotch ? max(36, topNotchInset) : 38
+        let openWidth = totalIslandWidth
+        let openHeight = adaptiveBodyHeight + wingBandHeight
+        let closedSize = Self.closedShellSize(
+            hasPhysicalNotch: isMergedNotch,
+            notchCutoutWidth: notchMetrics.notchCutoutWidth,
+            notchHeight: topNotchInset
+        )
+        let currentWidth = isShown ? openWidth : closedSize.width
+        let currentHeight = isShown ? openHeight : closedSize.height
+        let islandShape = NotchIslandShape(
+            topEarRadius: isMergedNotch ? (isShown ? earRadius : 8) : 0,
+            topCornerRadius: isMergedNotch ? 0 : (isShown ? 24 : 14),
+            bottomCornerRadius: isShown ? 26 : (isMergedNotch ? 11 : 14)
+        )
 
         return VStack(spacing: 0) {
             // A. Quiet Native Wing Bar (Left: Tabs | Center: Camera Cutout | Right: Borderless Toolbar Glyphs)
@@ -238,7 +252,13 @@ public struct KiteHUDView: View {
             notchBottomGrabHandle
         }
         .padding(.horizontal, earRadius)
-        .frame(width: totalIslandWidth, height: adaptiveBodyHeight + wingBandHeight)
+        .frame(width: openWidth, height: openHeight, alignment: .top)
+        .opacity(isShown ? 1.0 : 0.0)
+        .animation(
+            isShown ? .easeOut(duration: 0.16).delay(0.05) : .easeOut(duration: 0.09),
+            value: isShown
+        )
+        .frame(width: currentWidth, height: currentHeight, alignment: .top)
         .background(
             ZStack {
                 LiquidGlassBackdropView(
@@ -247,19 +267,23 @@ public struct KiteHUDView: View {
                     shape: islandShape
                 )
                 liquidOpticalUnderlay(shape: islandShape, isMergedNotch: isMergedNotch, wingHeight: wingBandHeight)
+                Color.black.opacity(isShown ? 0.0 : (isMergedNotch ? 0.98 : 0.88))
             }
         )
         .overlay(
             liquidSpecularRimOverlay(shape: islandShape)
+                .opacity(isShown ? 1.0 : 0.0)
         )
         .overlay {
-            if isDropTargeted {
+            if isDropTargeted && isShown {
                 notchDropTargetOverlay(shape: islandShape)
             }
         }
         .clipShape(islandShape)
         .modifier(NotchIslandShadowModifier(usesNativeLiquidGlass: Self.usesNativeMacOS26Glass))
+        .opacity(isMergedNotch ? 1.0 : (isShown ? 1.0 : 0.0))
         .padding(.top, isMergedNotch ? 0 : 4)
+        .animation(islandAnimation, value: isShown)
         .onDrop(of: [.fileURL, .image, .utf8PlainText], isTargeted: $isDropTargeted) { providers in
             handleNotchDrop(providers: providers)
         }
@@ -1928,6 +1952,14 @@ public struct NotchIslandShape: InsettableShape {
     public var topCornerRadius: CGFloat
     public var bottomCornerRadius: CGFloat
     public var insetAmount: CGFloat = 0
+
+    public var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(topEarRadius, bottomCornerRadius) }
+        set {
+            topEarRadius = newValue.first
+            bottomCornerRadius = newValue.second
+        }
+    }
 
     public init(
         topEarRadius: CGFloat = 16,
