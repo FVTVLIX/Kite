@@ -5,6 +5,7 @@ public enum KiteSettingsTab: String, CaseIterable, Identifiable {
     case general = "General"
     case gemini = "Gemini"
     case memory = "Memory"
+    case shortcuts = "Shortcuts"
     case privacy = "Privacy"
 
     public var id: String { rawValue }
@@ -14,6 +15,7 @@ public enum KiteSettingsTab: String, CaseIterable, Identifiable {
         case .general: return "sparkles"
         case .gemini: return "key.horizontal"
         case .memory: return "bolt.circle"
+        case .shortcuts: return "keyboard"
         case .privacy: return "lock.shield"
         }
     }
@@ -48,6 +50,10 @@ public struct SettingsView: View {
     @State private var newWorkflowHotkey: Int = 0
     @State private var launchAtLoginEnabled: Bool = LaunchAtLoginService.isEnabled
     @State private var launchAtLoginError: String?
+    @State private var showNewRuleForm: Bool = false
+    @State private var newRuleAppMatch: String = ""
+    @State private var newRuleMode: KiteMode = .guide
+    @State private var newRuleInstructions: String = ""
 
     private let permissionPollTimer = Timer.publish(every: 2.0, on: .main, in: .common).autoconnect()
 
@@ -79,6 +85,8 @@ public struct SettingsView: View {
                     geminiTab
                 case .memory:
                     memoryTab
+                case .shortcuts:
+                    shortcutsTab
                 case .privacy:
                     privacyTab
                 }
@@ -154,7 +162,7 @@ public struct SettingsView: View {
                             .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                     }
                     .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    .frame(width: 78, height: 48)
+                    .frame(width: 72, height: 48)
                     .background(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
@@ -646,7 +654,134 @@ public struct SettingsView: View {
         .formStyle(.grouped)
     }
 
-    // MARK: - Tab 4: Privacy & Permissions
+    // MARK: - Tab 4: Shortcuts & App Auto-Modes
+
+    private var shortcutsTab: some View {
+        Form {
+            Section {
+                ShortcutRecorderRow(
+                    title: "Summon / Hide Notch",
+                    binding: $coordinator.settings.hotkeys.summon
+                )
+                ShortcutRecorderRow(
+                    title: "Voice Dictation",
+                    binding: $coordinator.settings.hotkeys.dictate
+                )
+                ShortcutRecorderRow(
+                    title: "Select Screen Area",
+                    binding: $coordinator.settings.hotkeys.regionSelect
+                )
+                ShortcutRecorderRow(
+                    title: "Emergency Kill Switch",
+                    binding: $coordinator.settings.hotkeys.emergencyAbort
+                )
+            } header: {
+                HStack {
+                    Text("Global Shortcuts")
+                    Spacer()
+                    Button("Reset Defaults") {
+                        coordinator.settings.hotkeys = AppHotkeySettings()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption.weight(.medium))
+                }
+            } footer: {
+                Text("Click a shortcut and press a modifier (⌘, ⌥, ⇧, ⌃) plus any key. Press Esc to cancel.")
+            }
+
+            Section {
+                if showNewRuleForm {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            TextField("App name or bundle ID (e.g. Xcode, Safari, Mail)", text: $newRuleAppMatch)
+                                .textFieldStyle(.roundedBorder)
+                            if !coordinator.activeTargetAppName.isEmpty {
+                                Button("Use \(coordinator.activeTargetAppName)") {
+                                    newRuleAppMatch = coordinator.activeTargetAppName
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                        Picker("Mode", selection: $newRuleMode) {
+                            ForEach(KiteMode.allCases) { m in
+                                Text(m.rawValue).tag(m)
+                            }
+                        }
+                        TextField("Custom instructions (optional)", text: $newRuleInstructions)
+                            .textFieldStyle(.roundedBorder)
+                        HStack {
+                            Spacer()
+                            Button("Add Rule") {
+                                addAppModeRuleAction()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(newRuleAppMatch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                if coordinator.settings.appModeRules.isEmpty && !showNewRuleForm {
+                    Text("No app-specific rules yet. Add one to auto-switch Kite's mode when focusing Xcode, Mail, Safari, or any app.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                ForEach($coordinator.settings.appModeRules) { $rule in
+                    HStack(spacing: 10) {
+                        Toggle("", isOn: $rule.isEnabled)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(rule.appMatch)
+                                    .font(.subheadline.weight(.medium))
+                                Text(rule.preferredMode.rawValue)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.blue)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.blue.opacity(0.12)))
+                            }
+                            if !rule.customInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text(rule.customInstructions)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        Button {
+                            coordinator.settings.appModeRules.removeAll { $0.id == rule.id }
+                        } label: {
+                            Image(systemName: "trash")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("App-Specific Auto-Modes")
+                    Spacer()
+                    Button(showNewRuleForm ? "Done" : "+ New Rule") {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            showNewRuleForm.toggle()
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption.weight(.medium))
+                }
+            } footer: {
+                Text("Kite automatically switches modes and applies custom instructions when you focus a matching app.")
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - Tab 5: Privacy & Permissions
 
     private var privacyTab: some View {
         Form {
@@ -746,7 +881,7 @@ public struct SettingsView: View {
             } header: {
                 Text("Safety Guardrails")
             } footer: {
-                Text("Shortcuts: ⌥Space Notch · ⌥D Dictate · ⌥S Select Area · ⌥Esc Kill Switch")
+                Text("Shortcuts: \(coordinator.settings.hotkeys.summon.displayString) Notch · \(coordinator.settings.hotkeys.dictate.displayString) Dictate · \(coordinator.settings.hotkeys.regionSelect.displayString) Select Area · \(coordinator.settings.hotkeys.emergencyAbort.displayString) Kill Switch")
             }
         }
         .formStyle(.grouped)
@@ -760,7 +895,7 @@ public struct SettingsView: View {
                 Circle()
                     .fill(canLaunch ? Color.green : Color.orange)
                     .frame(width: 7, height: 7)
-                Text(canLaunch ? "Ready · Press ⌥Space anytime" : "Add your Gemini API key in Gemini tab")
+                Text(canLaunch ? "Ready · Press \(coordinator.settings.hotkeys.summon.displayString) anytime" : "Add your Gemini API key in Gemini tab")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -942,5 +1077,90 @@ public struct SettingsView: View {
         newWorkflowInstructions = ""
         newWorkflowHotkey = 0
         showNewWorkflowForm = false
+    }
+
+    private func addAppModeRuleAction() {
+        let match = newRuleAppMatch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !match.isEmpty else { return }
+        let rule = AppModeRule(
+            appMatch: match,
+            preferredMode: newRuleMode,
+            customInstructions: newRuleInstructions.trimmingCharacters(in: .whitespacesAndNewlines),
+            isEnabled: true
+        )
+        coordinator.settings.appModeRules.append(rule)
+        newRuleAppMatch = ""
+        newRuleInstructions = ""
+        showNewRuleForm = false
+    }
+}
+
+// MARK: - Native Global Shortcut Recorder Row
+
+private struct ShortcutRecorderRow: View {
+    let title: String
+    @Binding var binding: HotkeyBinding
+
+    @State private var isRecording = false
+    @State private var keyMonitor: Any?
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .font(.subheadline)
+            Spacer()
+            Button {
+                if isRecording {
+                    stopRecording()
+                } else {
+                    startRecording()
+                }
+            } label: {
+                Text(isRecording ? "Press keys…" : binding.displayString)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(isRecording ? Color.accentColor : Color.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .frame(minWidth: 96)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(isRecording ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(isRecording ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.22), lineWidth: 0.75)
+                            )
+                    )
+            }
+            .buttonStyle(.plain)
+        }
+        .onDisappear {
+            stopRecording()
+        }
+    }
+
+    private func startRecording() {
+        stopRecording()
+        isRecording = true
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let mods = HotkeyBinding.carbonModifiers(from: event.modifierFlags)
+            if event.keyCode == 53 && mods == 0 {
+                stopRecording()
+                return nil
+            }
+            if mods != 0 {
+                binding = HotkeyBinding(keyCode: UInt32(event.keyCode), modifiers: mods)
+                stopRecording()
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func stopRecording() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+        isRecording = false
     }
 }

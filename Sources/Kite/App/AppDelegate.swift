@@ -155,7 +155,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, let wf = self.coordinator.memoryStore.workflow(forHotkeyDigit: digit) else { return }
             self.coordinator.runWorkflow(wf)
         }
-        hotkeyManager.register()
+        hotkeyManager.register(bindings: coordinator.settings.hotkeys)
         hotkeyManager.registerWorkflowHotkeys(coordinator.memoryStore.workflows.compactMap(\.hotkeyDigit))
     }
 
@@ -199,6 +199,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.overlayController?.repositionHUDForSettingsChange()
+            }
+            .store(in: &cancellables)
+
+        coordinator.$settings
+            .map(\.hotkeys)
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] bindings in
+                self?.hotkeyManager.updateBindings(bindings)
             }
             .store(in: &cancellables)
 

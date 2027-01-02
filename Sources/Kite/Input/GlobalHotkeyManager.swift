@@ -1,9 +1,9 @@
 import Foundation
 import Carbon.HIToolbox
 
-/// Registers system-wide macOS hotkeys via Carbon:
-/// - Option + Space: Summon / dismiss Kite companion
-/// - Option + Escape: Emergency kill-switch to immediately stop active Computer Use
+/// Registers customizable system-wide macOS hotkeys via Carbon:
+/// - Default Option + Space: Summon / dismiss Kite companion
+/// - Default Option + Escape: Emergency kill-switch to immediately stop active Computer Use
 public final class GlobalHotkeyManager {
     private var summonHotKeyRef: EventHotKeyRef?
     private var abortHotKeyRef: EventHotKeyRef?
@@ -11,6 +11,7 @@ public final class GlobalHotkeyManager {
     private var dictateHotKeyRef: EventHotKeyRef?
     private var workflowHotKeyRefs: [Int: EventHotKeyRef] = [:]
     private var eventHandlerRef: EventHandlerRef?
+    private var currentBindings = AppHotkeySettings()
 
     public var onSummonToggle: (() -> Void)?
     public var onEmergencyAbort: (() -> Void)?
@@ -22,98 +23,120 @@ public final class GlobalHotkeyManager {
 
     public init() {}
 
-    public func register() {
+    public func register(bindings: AppHotkeySettings = AppHotkeySettings()) {
         Self.sharedInstance = self
 
-        var eventSpec = EventTypeSpec(
-            eventClass: OSType(kEventClassKeyboard),
-            eventKind: UInt32(kEventHotKeyPressed)
-        )
+        if eventHandlerRef == nil {
+            var eventSpec = EventTypeSpec(
+                eventClass: OSType(kEventClassKeyboard),
+                eventKind: UInt32(kEventHotKeyPressed)
+            )
 
-        InstallEventHandler(
-            GetApplicationEventTarget(),
-            { _, eventRef, _ -> OSStatus in
-                guard let eventRef else { return noErr }
-                var hotKeyID = EventHotKeyID()
-                let status = GetEventParameter(
-                    eventRef,
-                    EventParamName(kEventParamDirectObject),
-                    EventParamType(typeEventHotKeyID),
-                    nil,
-                    MemoryLayout<EventHotKeyID>.size,
-                    nil,
-                    &hotKeyID
-                )
-                guard status == noErr else { return status }
+            InstallEventHandler(
+                GetApplicationEventTarget(),
+                { _, eventRef, _ -> OSStatus in
+                    guard let eventRef else { return noErr }
+                    var hotKeyID = EventHotKeyID()
+                    let status = GetEventParameter(
+                        eventRef,
+                        EventParamName(kEventParamDirectObject),
+                        EventParamType(typeEventHotKeyID),
+                        nil,
+                        MemoryLayout<EventHotKeyID>.size,
+                        nil,
+                        &hotKeyID
+                    )
+                    guard status == noErr else { return status }
 
-                DispatchQueue.main.async {
-                    switch hotKeyID.id {
-                    case 1:
-                        GlobalHotkeyManager.sharedInstance?.onSummonToggle?()
-                    case 2:
-                        GlobalHotkeyManager.sharedInstance?.onEmergencyAbort?()
-                    case 3:
-                        GlobalHotkeyManager.sharedInstance?.onRegionSelect?()
-                    case 4:
-                        GlobalHotkeyManager.sharedInstance?.onDictateToggle?()
-                    case 101...109:
-                        let digit = Int(hotKeyID.id - 100)
-                        GlobalHotkeyManager.sharedInstance?.onWorkflowHotkey?(digit)
-                    default:
-                        break
+                    DispatchQueue.main.async {
+                        switch hotKeyID.id {
+                        case 1:
+                            GlobalHotkeyManager.sharedInstance?.onSummonToggle?()
+                        case 2:
+                            GlobalHotkeyManager.sharedInstance?.onEmergencyAbort?()
+                        case 3:
+                            GlobalHotkeyManager.sharedInstance?.onRegionSelect?()
+                        case 4:
+                            GlobalHotkeyManager.sharedInstance?.onDictateToggle?()
+                        case 101...109:
+                            let digit = Int(hotKeyID.id - 100)
+                            GlobalHotkeyManager.sharedInstance?.onWorkflowHotkey?(digit)
+                        default:
+                            break
+                        }
                     }
-                }
-                return noErr
-            },
-            1,
-            &eventSpec,
-            nil,
-            &eventHandlerRef
-        )
+                    return noErr
+                },
+                1,
+                &eventSpec,
+                nil,
+                &eventHandlerRef
+            )
+        }
 
-        // ID 1: Option + Space (Summon / Dismiss)
-        let summonID = EventHotKeyID(signature: OSType(0x47534B59), id: 1) // 'GSKY'
-        RegisterEventHotKey(
-            UInt32(kVK_Space),
-            UInt32(optionKey),
-            summonID,
-            GetApplicationEventTarget(),
-            0,
-            &summonHotKeyRef
-        )
+        updateBindings(bindings)
+    }
 
-        // ID 2: Option + Escape (Emergency Kill Switch)
-        let abortID = EventHotKeyID(signature: OSType(0x47534B59), id: 2)
-        RegisterEventHotKey(
-            UInt32(kVK_Escape),
-            UInt32(optionKey),
-            abortID,
-            GetApplicationEventTarget(),
-            0,
-            &abortHotKeyRef
-        )
+    /// Dynamically re-registers the four core global hotkeys whenever the user updates them in Settings.
+    public func updateBindings(_ bindings: AppHotkeySettings) {
+        currentBindings = bindings
 
-        // ID 3: Option + S (Magic Pointer Region Select / Circle-to-Ask)
-        let regionID = EventHotKeyID(signature: OSType(0x47534B59), id: 3)
-        RegisterEventHotKey(
-            UInt32(kVK_ANSI_S),
-            UInt32(optionKey),
-            regionID,
-            GetApplicationEventTarget(),
-            0,
-            &regionHotKeyRef
-        )
+        if let summonHotKeyRef { UnregisterEventHotKey(summonHotKeyRef) }
+        if let abortHotKeyRef { UnregisterEventHotKey(abortHotKeyRef) }
+        if let regionHotKeyRef { UnregisterEventHotKey(regionHotKeyRef) }
+        if let dictateHotKeyRef { UnregisterEventHotKey(dictateHotKeyRef) }
+        summonHotKeyRef = nil
+        abortHotKeyRef = nil
+        regionHotKeyRef = nil
+        dictateHotKeyRef = nil
 
-        // ID 4: Option + D (Dictate directly into prompt bar)
-        let dictateID = EventHotKeyID(signature: OSType(0x47534B59), id: 4)
-        RegisterEventHotKey(
-            UInt32(kVK_ANSI_D),
-            UInt32(optionKey),
-            dictateID,
-            GetApplicationEventTarget(),
-            0,
-            &dictateHotKeyRef
-        )
+        if bindings.summon.isValid {
+            let summonID = EventHotKeyID(signature: OSType(0x47534B59), id: 1) // 'GSKY'
+            RegisterEventHotKey(
+                bindings.summon.keyCode,
+                bindings.summon.modifiers,
+                summonID,
+                GetApplicationEventTarget(),
+                0,
+                &summonHotKeyRef
+            )
+        }
+
+        if bindings.emergencyAbort.isValid {
+            let abortID = EventHotKeyID(signature: OSType(0x47534B59), id: 2)
+            RegisterEventHotKey(
+                bindings.emergencyAbort.keyCode,
+                bindings.emergencyAbort.modifiers,
+                abortID,
+                GetApplicationEventTarget(),
+                0,
+                &abortHotKeyRef
+            )
+        }
+
+        if bindings.regionSelect.isValid {
+            let regionID = EventHotKeyID(signature: OSType(0x47534B59), id: 3)
+            RegisterEventHotKey(
+                bindings.regionSelect.keyCode,
+                bindings.regionSelect.modifiers,
+                regionID,
+                GetApplicationEventTarget(),
+                0,
+                &regionHotKeyRef
+            )
+        }
+
+        if bindings.dictate.isValid {
+            let dictateID = EventHotKeyID(signature: OSType(0x47534B59), id: 4)
+            RegisterEventHotKey(
+                bindings.dictate.keyCode,
+                bindings.dictate.modifiers,
+                dictateID,
+                GetApplicationEventTarget(),
+                0,
+                &dictateHotKeyRef
+            )
+        }
     }
 
     /// Dynamically binds Option+1 through Option+9 for custom saved workflows.

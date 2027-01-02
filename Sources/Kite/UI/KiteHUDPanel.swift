@@ -14,6 +14,8 @@ public struct KiteHUDView: View {
     public var onOpenSettings: () -> Void
 
     @State private var showActivityDrawer = false
+    @State private var showThreadsDrawer = false
+    @State private var threadSearchQuery = ""
     @State private var isDropTargeted = false
     @FocusState private var isPromptFocused: Bool
     @Namespace private var tabSelectionNamespace
@@ -162,6 +164,7 @@ public struct KiteHUDView: View {
         .onChange(of: coordinator.notchPresentation) { _, newValue in
             if newValue == .hidden {
                 isPromptFocused = false
+                showThreadsDrawer = false
             }
         }
         .onChange(of: notchMetrics.isPresented) { _, presented in
@@ -394,7 +397,7 @@ public struct KiteHUDView: View {
                     isActive: coordinator.selectedRegion != nil,
                     activeTint: accentColor
                 ))
-                .help("Select Screen Area (⌥S)")
+                .help("Select Screen Area (\(coordinator.settings.hotkeys.regionSelect.displayString))")
 
                 Button {
                     coordinator.toggleNotchPinned()
@@ -420,7 +423,7 @@ public struct KiteHUDView: View {
                         .foregroundStyle(.white.opacity(0.72))
                 }
                 .buttonStyle(NativeToolbarIconButtonStyle())
-                .help("Hide Notch (Esc / ⌥Space)")
+                .help("Hide Notch (Esc / \(coordinator.settings.hotkeys.summon.displayString))")
             }
             .padding(.trailing, 12)
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -498,10 +501,30 @@ public struct KiteHUDView: View {
                     .buttonStyle(NativeSubtleTextButtonStyle())
                 }
 
+                if !coordinator.chatThreads.isEmpty {
+                    Button {
+                        coordinator.performNotchHaptic(.alignment)
+                        coordinator.noteHUDInteraction()
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            showThreadsDrawer.toggle()
+                        }
+                    } label: {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(showThreadsDrawer ? accentColor : .white.opacity(0.72))
+                    }
+                    .buttonStyle(NativeToolbarIconButtonStyle(
+                        isActive: showThreadsDrawer,
+                        activeTint: accentColor
+                    ))
+                    .help("Saved Conversations (\(coordinator.chatThreads.count))")
+                }
+
                 if !coordinator.chatMessages.isEmpty {
                     Button {
                         coordinator.performNotchHaptic(.alignment)
                         coordinator.noteHUDInteraction()
+                        showThreadsDrawer = false
                         coordinator.startNewChat()
                     } label: {
                         Image(systemName: "square.and.pencil")
@@ -516,8 +539,10 @@ public struct KiteHUDView: View {
             .padding(.top, 5)
             .padding(.bottom, 6)
 
-            // Conversation Feed or Calm Minimal Empty State
-            if coordinator.chatMessages.isEmpty && !shouldShowTypingIndicator {
+            // Thread Switcher Drawer, Conversation Feed, or Calm Minimal Empty State
+            if showThreadsDrawer {
+                chatThreadsDrawerView
+            } else if coordinator.chatMessages.isEmpty && !shouldShowTypingIndicator {
                 emptyChatCanvas
             } else {
                 ScrollViewReader { proxy in
@@ -656,6 +681,147 @@ public struct KiteHUDView: View {
         .padding(.bottom, 2)
     }
 
+    private var chatThreadsDrawerView: some View {
+        let filtered = coordinator.filteredChatThreads(query: threadSearchQuery)
+        return VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.45))
+                    TextField("Search conversations…", text: $threadSearchQuery)
+                        .textFieldStyle(.plain)
+                        .focusEffectDisabled()
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white)
+                    if !threadSearchQuery.isEmpty {
+                        Button {
+                            threadSearchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.white.opacity(0.42))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(0.08))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
+                        )
+                )
+
+                Button("New") {
+                    coordinator.performNotchHaptic(.alignment)
+                    threadSearchQuery = ""
+                    showThreadsDrawer = false
+                    coordinator.startNewChat()
+                }
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(accentColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+
+            if filtered.isEmpty {
+                VStack(spacing: 6) {
+                    Spacer(minLength: 8)
+                    Text("No matching conversations")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Spacer(minLength: 8)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, thread in
+                            let isActive = thread.id == coordinator.activeChatThreadID
+                            HStack(spacing: 8) {
+                                Button {
+                                    coordinator.selectChatThread(id: thread.id)
+                                    threadSearchQuery = ""
+                                    showThreadsDrawer = false
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Circle()
+                                            .fill(isActive ? accentColor : Color.white.opacity(0.18))
+                                            .frame(width: 6, height: 6)
+                                        VStack(alignment: .leading, spacing: 1.5) {
+                                            Text(thread.title)
+                                                .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
+                                                .foregroundStyle(.white.opacity(0.94))
+                                                .lineLimit(1)
+                                            Text("\(thread.messages.count) msgs · \(Self.threadRelativeTime(from: thread.updatedAt))")
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(.white.opacity(0.46))
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 4)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    coordinator.deleteChatThread(id: thread.id)
+                                    if coordinator.chatThreads.isEmpty {
+                                        showThreadsDrawer = false
+                                    }
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.white.opacity(0.46))
+                                        .frame(width: 24, height: 24)
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Delete Conversation")
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(isActive ? accentColor.opacity(0.12) : Color.clear)
+
+                            if idx < filtered.count - 1 {
+                                Rectangle()
+                                    .fill(Color.white.opacity(0.075))
+                                    .frame(height: 0.5)
+                                    .padding(.leading, 24)
+                            }
+                        }
+                    }
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.white.opacity(0.06))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.5)
+                            )
+                    )
+                    .padding(.horizontal, 14)
+                }
+            }
+        }
+        .padding(.top, 2)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private static func threadRelativeTime(from date: Date) -> String {
+        let seconds = Int(Date().timeIntervalSince(date))
+        if seconds < 45 { return "Just now" }
+        if seconds < 3600 { return "\(max(1, seconds / 60))m ago" }
+        if seconds < 86_400 { return "\(max(1, seconds / 3600))h ago" }
+        return "\(max(1, seconds / 86_400))d ago"
+    }
+
     // MARK: - Calm, Minimal Empty State (Zero Cliché Halo Orbs)
 
     private var emptyChatCanvas: some View {
@@ -673,7 +839,7 @@ public struct KiteHUDView: View {
             .foregroundStyle(.white.opacity(0.92))
             .lineLimit(1)
 
-            Text("Type a prompt or press ⌥D to dictate")
+            Text("Type a prompt or press \(coordinator.settings.hotkeys.dictate.displayString) to dictate")
                 .font(.system(size: 11.5, weight: .regular))
                 .foregroundStyle(.white.opacity(0.48))
                 .lineLimit(1)
@@ -696,6 +862,7 @@ public struct KiteHUDView: View {
                 .foregroundStyle(.white)
                 .focused($isPromptFocused)
                 .onSubmit {
+                    showThreadsDrawer = false
                     coordinator.performNotchHaptic(.alignment)
                     coordinator.submitPrompt()
                 }
@@ -1354,7 +1521,7 @@ public struct KiteHUDView: View {
             isActive: micActive,
             activeTint: coordinator.isDictating ? GoogleGeminiPalette.red : accentColor
         ))
-        .help(coordinator.mode == .liveVoice ? "Toggle Live Voice" : "Dictate (⌥D)")
+        .help(coordinator.mode == .liveVoice ? "Toggle Live Voice" : "Dictate (\(coordinator.settings.hotkeys.dictate.displayString))")
     }
 
     private var toolsMenuButton: some View {
@@ -1375,7 +1542,7 @@ public struct KiteHUDView: View {
             Button {
                 coordinator.beginRegionSelect()
             } label: {
-                Label("Select Screen Area (⌥S)", systemImage: "viewfinder")
+                Label("Select Screen Area (\(coordinator.settings.hotkeys.regionSelect.displayString))", systemImage: "viewfinder")
             }
             if coordinator.isLiveSessionActive {
                 Button {
@@ -1431,7 +1598,7 @@ public struct KiteHUDView: View {
                     .foregroundStyle(GoogleGeminiPalette.red)
             }
             .buttonStyle(.plain)
-            .help("Stop (⌥Esc)")
+            .help("Stop (\(coordinator.settings.hotkeys.emergencyAbort.displayString))")
         } else {
             Button {
                 coordinator.performNotchHaptic(.alignment)
@@ -1833,12 +2000,12 @@ private struct NotchMediaTabView: View {
 
             // Clean Spotlight-Style Action & Workflow List
             VStack(spacing: 0) {
-                actionListRow(icon: "mic", title: "Dictate to Kite", shortcut: "⌥D") {
+                actionListRow(icon: "mic", title: "Dictate to Kite", shortcut: coordinator.settings.hotkeys.dictate.displayString) {
                     coordinator.selectNotchTab(.chat)
                     coordinator.toggleDictation()
                 }
                 rowLine
-                actionListRow(icon: "viewfinder", title: "Select Screen Area", shortcut: "⌥S") {
+                actionListRow(icon: "viewfinder", title: "Select Screen Area", shortcut: coordinator.settings.hotkeys.regionSelect.displayString) {
                     coordinator.selectNotchTab(.chat)
                     coordinator.beginRegionSelect()
                 }

@@ -1405,4 +1405,113 @@ final class KiteTests: XCTestCase {
             316
         )
     }
+
+    @MainActor
+    func testMultiThreadChatHistoryMigrationSwitchingSearchAndDelete() throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kite-threads-unit-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        // 1. Write legacy v1 single-thread payload
+        let legacyJSON = """
+        {
+          "version": 1,
+          "messages": [
+            { "role": "user", "text": "Explain Swift concurrency actors" },
+            { "role": "assistant", "text": "Actors isolate mutable state safely." }
+          ]
+        }
+        """.data(using: .utf8)!
+        try legacyJSON.write(to: tempURL)
+
+        let store = ChatHistoryStore(storageURL: tempURL)
+        let migrated = store.loadThreads()
+        XCTAssertEqual(migrated.threads.count, 1)
+        XCTAssertEqual(migrated.threads[0].title, "Explain Swift concurrency actors")
+        XCTAssertEqual(migrated.threads[0].messages.count, 2)
+
+        // 2. Coordinator loads migrated thread and creates a second thread cleanly
+        let coord = KiteCoordinator(chatHistoryStore: store)
+        let firstThreadID = try XCTUnwrap(coord.activeChatThreadID)
+        XCTAssertEqual(coord.chatThreads.count, 1)
+
+        coord.startNewChat()
+        XCTAssertNil(coord.activeChatThreadID)
+        XCTAssertTrue(coord.chatMessages.isEmpty)
+        XCTAssertEqual(coord.chatThreads.count, 1)
+
+        let secondThread = KiteChatThread(
+            title: "Plan weekend trip to Tokyo",
+            messages: [
+                KiteChatMessage(role: .user, text: "Suggest 3 spots in Shibuya"),
+                KiteChatMessage(role: .assistant, text: "Try Shibuya Sky, Meiji Shrine, and Nonbei Yokocho.")
+            ]
+        )
+        coord.chatThreads.insert(secondThread, at: 0)
+        store.saveThreads(coord.chatThreads, activeThreadID: secondThread.id)
+
+        // 3. Reload verifies multi-thread persistence
+        let reloaded = ChatHistoryStore(storageURL: tempURL).loadThreads()
+        XCTAssertEqual(reloaded.threads.count, 2)
+        XCTAssertEqual(reloaded.activeThreadID, secondThread.id)
+
+        // 4. Search matches by title and message content
+        XCTAssertEqual(coord.filteredChatThreads(query: "Shibuya").map(\.id), [secondThread.id])
+        XCTAssertEqual(coord.filteredChatThreads(query: "isolate mutable").map(\.id), [firstThreadID])
+        XCTAssertEqual(coord.filteredChatThreads(query: "nonexistent-xyz").count, 0)
+
+        // 5. Switch & delete
+        coord.selectChatThread(id: firstThreadID)
+        XCTAssertEqual(coord.activeChatThreadID, firstThreadID)
+        XCTAssertEqual(coord.chatMessages.first?.text, "Explain Swift concurrency actors")
+
+        coord.deleteChatThread(id: firstThreadID)
+        XCTAssertEqual(coord.chatThreads.count, 1)
+        XCTAssertEqual(coord.activeChatThreadID, secondThread.id)
+    }
+
+    @MainActor
+    func testCustomHotkeyBindingsFormattingAndAppModeRuleMatching() {
+        XCTAssertEqual(HotkeyBinding.defaultSummon.displayString, "⌥Space")
+        XCTAssertEqual(HotkeyBinding.defaultAbort.displayString, "⌥Esc")
+        XCTAssertEqual(HotkeyBinding.defaultDictate.displayString, "⌥D")
+        XCTAssertEqual(HotkeyBinding.defaultRegionSelect.displayString, "⌥S")
+
+        // kVK_ANSI_K = 40, shiftKey = 512, cmdKey = 256
+        let custom = HotkeyBinding(keyCode: 40, modifiers: 512 | 256)
+        XCTAssertTrue(custom.isValid)
+        XCTAssertEqual(custom.displayString, "⇧⌘K")
+
+        let invalid = HotkeyBinding(keyCode: 40, modifiers: 0)
+        XCTAssertFalse(invalid.isValid)
+
+        // App-specific auto-mode rules
+        let xcodeRule = AppModeRule(
+            appMatch: "Xcode",
+            preferredMode: .guide,
+            customInstructions: "Focus on Swift compiler errors and concise fixes.",
+            isEnabled: true
+        )
+        let disabledMailRule = AppModeRule(
+            appMatch: "com.apple.mail",
+            preferredMode: .computerUse,
+            customInstructions: "",
+            isEnabled: false
+        )
+
+        XCTAssertTrue(xcodeRule.matches(appName: "Xcode", bundleID: "com.apple.dt.Xcode"))
+        XCTAssertTrue(xcodeRule.matches(appName: "Editor", bundleID: "com.apple.dt.Xcode"))
+        XCTAssertFalse(disabledMailRule.matches(appName: "Mail", bundleID: "com.apple.mail"))
+
+        let coord = KiteCoordinator()
+        coord.settings.appModeRules = [xcodeRule, disabledMailRule]
+        coord.mode = .auto
+
+        coord.applyAppModeRuleIfMatched(appName: "Xcode", bundleID: "com.apple.dt.Xcode")
+        XCTAssertEqual(coord.mode, .guide)
+        XCTAssertEqual(coord.activeAppRuleName, "Xcode")
+
+        coord.applyAppModeRuleIfMatched(appName: "Mail", bundleID: "com.apple.mail")
+        XCTAssertNil(coord.activeAppRuleName)
+    }
 }

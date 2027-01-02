@@ -74,6 +74,8 @@ public final class KiteCoordinator: ObservableObject {
     @Published public var cursorBubbleText: String = ""
     @Published public var liveInputCaption: String = ""
     @Published public var activeTargetAppName: String = ""
+    @Published public var activeTargetBundleID: String = ""
+    @Published public var activeAppRuleName: String? = nil
     @Published public var isSelectingRegion: Bool = false
     @Published public var selectedRegion: NormalizedRect?
     @Published public var isSpeakingReply: Bool = false
@@ -95,6 +97,8 @@ public final class KiteCoordinator: ObservableObject {
     @Published public var guidedTourCurrentTitle: String = ""
 
     // Contextual Multi-Turn Notch Chat & Native Notch Tabs
+    @Published public var chatThreads: [KiteChatThread] = []
+    @Published public var activeChatThreadID: UUID? = nil
     @Published public var chatMessages: [KiteChatMessage] = []
     @Published public var pendingAttachments: [NotchAttachment] = []
     @Published public var isChatExpanded: Bool = true
@@ -270,7 +274,15 @@ public final class KiteCoordinator: ObservableObject {
         self.mode = loadedSettings.defaultMode
         self.liveClient = GeminiLiveClient(authManager: authManager)
         self.computerUseAgent = GeminiComputerUseAgent(authManager: authManager)
-        self.chatMessages = self.chatHistoryStore.load()
+        let loadedChat = self.chatHistoryStore.loadThreads()
+        self.chatThreads = loadedChat.threads
+        self.activeChatThreadID = loadedChat.activeThreadID
+        if let activeID = loadedChat.activeThreadID,
+           let activeThread = loadedChat.threads.first(where: { $0.id == activeID }) {
+            self.chatMessages = activeThread.messages
+        } else {
+            self.chatMessages = loadedChat.threads.first?.messages ?? []
+        }
 
         talkBackEngine.onSpeakingChanged = { [weak self] speaking in
             self?.isSpeakingReply = speaking
@@ -1017,9 +1029,14 @@ public final class KiteCoordinator: ObservableObject {
         currentWalkthroughIndex = 0
         activeHighlightedSlideID = nil
         activeAssistantMessageID = nil
+        activeChatThreadID = nil
         chatMessages.removeAll()
         pendingAttachments.removeAll()
-        chatHistoryStore.clear()
+        if chatThreads.isEmpty {
+            chatHistoryStore.clear()
+        } else {
+            chatHistoryStore.saveThreads(chatThreads, activeThreadID: nil)
+        }
         guideHistory.removeAll()
         lastAssistantMessage = ""
         cursorBubbleText = ""
@@ -1029,6 +1046,84 @@ public final class KiteCoordinator: ObservableObject {
         if isSummoned && !isLiveSessionActive {
             state = .summoned
         }
+    }
+
+    public func selectChatThread(id: UUID) {
+        guard let thread = chatThreads.first(where: { $0.id == id }) else { return }
+        talkBackEngine.stop()
+        stopGuidedTour(returnToCursor: false)
+        activeWalkthroughSteps.removeAll()
+        currentWalkthroughIndex = 0
+        activeHighlightedSlideID = nil
+        activeAssistantMessageID = nil
+        annotations.removeAll()
+        selectedRegion = nil
+        activeChatThreadID = thread.id
+        chatMessages = thread.messages
+        lastAssistantMessage = thread.messages.last(where: { $0.role == .assistant })?.text ?? ""
+        chatHistoryStore.saveThreads(chatThreads, activeThreadID: thread.id)
+        isChatExpanded = true
+        performNotchHaptic(.alignment)
+    }
+
+    public func deleteChatThread(id: UUID) {
+        chatThreads.removeAll { $0.id == id }
+        if activeChatThreadID == id {
+            if let next = chatThreads.first {
+                activeChatThreadID = next.id
+                chatMessages = next.messages
+                lastAssistantMessage = next.messages.last(where: { $0.role == .assistant })?.text ?? ""
+            } else {
+                activeChatThreadID = nil
+                chatMessages.removeAll()
+                lastAssistantMessage = ""
+            }
+            activeAssistantMessageID = nil
+            activeHighlightedSlideID = nil
+        }
+        if chatThreads.isEmpty {
+            chatHistoryStore.clear()
+        } else {
+            chatHistoryStore.saveThreads(chatThreads, activeThreadID: activeChatThreadID)
+        }
+        performNotchHaptic(.alignment)
+    }
+
+    public func filteredChatThreads(query: String) -> [KiteChatThread] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return chatThreads }
+        return chatThreads.filter { $0.matches(query: trimmed) }
+    }
+
+    private func persistActiveThread() {
+        guard !chatMessages.isEmpty else {
+            chatHistoryStore.saveThreads(chatThreads, activeThreadID: activeChatThreadID)
+            return
+        }
+        let now = Date()
+        if let activeID = activeChatThreadID,
+           let idx = chatThreads.firstIndex(where: { $0.id == activeID }) {
+            var thread = chatThreads.remove(at: idx)
+            thread.messages = chatMessages
+            thread.updatedAt = now
+            if thread.title == "New Chat" || thread.title.isEmpty {
+                thread.title = KiteChatThread.suggestedTitle(from: chatMessages)
+            }
+            chatThreads.insert(thread, at: 0)
+        } else {
+            let thread = KiteChatThread(
+                title: KiteChatThread.suggestedTitle(from: chatMessages),
+                messages: chatMessages,
+                createdAt: chatMessages.first?.timestamp ?? now,
+                updatedAt: now
+            )
+            chatThreads.insert(thread, at: 0)
+            activeChatThreadID = thread.id
+        }
+        if chatThreads.count > ChatHistoryStore.maxStoredThreads {
+            chatThreads = Array(chatThreads.prefix(ChatHistoryStore.maxStoredThreads))
+        }
+        chatHistoryStore.saveThreads(chatThreads, activeThreadID: activeChatThreadID)
     }
 
     public func resetGuideConversation() {
@@ -1042,7 +1137,7 @@ public final class KiteCoordinator: ObservableObject {
         if chatMessages.count > 40 {
             chatMessages.removeFirst(chatMessages.count - 40)
         }
-        chatHistoryStore.save(chatMessages)
+        persistActiveThread()
     }
 
     private func upsertAssistantChatMessage(
@@ -1076,7 +1171,7 @@ public final class KiteCoordinator: ObservableObject {
             }
         }
         isChatExpanded = true
-        chatHistoryStore.save(chatMessages)
+        persistActiveThread()
     }
 
     /// Formats recent multi-turn chat messages (including slide/spot details) as context for follow-up questions.
@@ -1503,9 +1598,48 @@ public final class KiteCoordinator: ObservableObject {
         }
     }
 
+    public static func matchingAppModeRule(
+        appName: String,
+        bundleID: String?,
+        rules: [AppModeRule]
+    ) -> AppModeRule? {
+        rules.first { $0.matches(appName: appName, bundleID: bundleID) }
+    }
+
+    public func applyAppModeRuleIfMatched(appName: String, bundleID: String?) {
+        if let rule = Self.matchingAppModeRule(
+            appName: appName,
+            bundleID: bundleID,
+            rules: settings.appModeRules
+        ) {
+            activeAppRuleName = rule.appMatch
+            if !isAutomationRunning && !isLiveSessionActive && !isDictating {
+                mode = rule.preferredMode
+            }
+        } else {
+            activeAppRuleName = nil
+        }
+    }
+
     private func activeMemoryContext() -> String {
-        guard settings.enableLocalMemory else { return "" }
-        return MemoryAndWorkflowStore.formatMemoryPromptSection(memories: memoryStore.memories)
+        var sections: [String] = []
+        if settings.enableLocalMemory {
+            let mem = MemoryAndWorkflowStore.formatMemoryPromptSection(memories: memoryStore.memories)
+            if !mem.isEmpty {
+                sections.append(mem)
+            }
+        }
+        if let rule = Self.matchingAppModeRule(
+            appName: activeTargetAppName,
+            bundleID: activeTargetBundleID,
+            rules: settings.appModeRules
+        ) {
+            let custom = rule.customInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !custom.isEmpty {
+                sections.append("APP-SPECIFIC INSTRUCTIONS FOR \(rule.appMatch):\n\(custom)")
+            }
+        }
+        return sections.joined(separator: "\n\n")
     }
 
     private func executeLocalMemoryOrWorkflowAction(_ action: DesktopAction) -> String? {
@@ -2552,6 +2686,8 @@ public final class KiteCoordinator: ObservableObject {
         if let current = NSWorkspace.shared.frontmostApplication, current.processIdentifier != ownPID {
             lastExternalApp = current
             activeTargetAppName = current.localizedName ?? ""
+            activeTargetBundleID = current.bundleIdentifier ?? ""
+            applyAppModeRuleIfMatched(appName: activeTargetAppName, bundleID: activeTargetBundleID)
         }
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
@@ -2564,6 +2700,11 @@ public final class KiteCoordinator: ObservableObject {
                 if app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
                     self.lastExternalApp = app
                     self.activeTargetAppName = app.localizedName ?? ""
+                    self.activeTargetBundleID = app.bundleIdentifier ?? ""
+                    self.applyAppModeRuleIfMatched(
+                        appName: self.activeTargetAppName,
+                        bundleID: self.activeTargetBundleID
+                    )
                 }
             }
         }
